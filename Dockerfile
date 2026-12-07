@@ -37,7 +37,10 @@ LABEL org.opencontainers.image.version=$VERSION
 LABEL org.opencontainers.image.revision=$GIT_SHA
 LABEL org.opencontainers.image.created=$BUILD_DATE
 
-RUN apk add --no-cache ffmpeg curl
+# Upgrade first: the alpine tag lags its own security fixes (openssl, busybox) between
+# point releases, and an image is only rebuilt on release, so each build takes the fixes
+# published by then.
+RUN apk upgrade --no-cache && apk add --no-cache ffmpeg curl
 
 # Non-root user
 RUN addgroup -S multilinguarr && adduser -S multilinguarr -G multilinguarr
