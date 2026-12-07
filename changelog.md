@@ -1,3 +1,10 @@
+## [1.4.4](https://github.com/dlepaux/multilinguarr/compare/v1.4.3...v1.4.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **docker:** upgrade the runtime's Alpine packages at build ([846c6d0](https://github.com/dlepaux/multilinguarr/commit/846c6d038c790f2fbea775e1f870ac8a26ab75bc))
+
 ## [1.4.3](https://github.com/dlepaux/multilinguarr/compare/v1.4.2...v1.4.3) (2026-11-27)
 
 
