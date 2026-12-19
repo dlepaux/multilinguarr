@@ -513,6 +513,211 @@ impl LinkManager {
 
         prune_empty_parents(&target, &self.library_root).await
     }
+
+    // ---------------------------------------------------------------
+    // Routing: a title lives under one root of its library.
+    // ---------------------------------------------------------------
+
+    /// After `source` is linked here as `folder_name`, remove its link
+    /// from every other root of this library, so a retagged title moves.
+    ///
+    /// Only a link to this same `source` goes. Several instances feed
+    /// one library and each routes by its own tags, so another root can
+    /// hold the same folder name served by another instance's file. That
+    /// link is not ours to remove: when owners' tags disagree the title
+    /// shows in two libraries, which is visible and harmless, where
+    /// removing it would let the owners delete each other's links.
+    ///
+    /// # Errors
+    ///
+    /// - [`LinkError::InvalidRelativePath`] if `folder_name` is absolute or contains `..`.
+    /// - [`LinkError::Io`] / [`LinkError::PermissionDenied`] on filesystem failure.
+    pub async fn prune_movie_elsewhere(
+        &self,
+        source: &Path,
+        folder_name: &str,
+    ) -> Result<(), LinkError> {
+        reject_unsafe_relative(Path::new(folder_name))?;
+        for other in self.other_roots() {
+            if other.holds_movie_link_to(source, folder_name).await? {
+                other.unlink_movie(folder_name).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn holds_movie_link_to(
+        &self,
+        source: &Path,
+        folder_name: &str,
+    ) -> Result<bool, LinkError> {
+        let entry = self.library_root.join(folder_name);
+        let meta = match fs::symlink_metadata(&entry).await {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(LinkError::from_io(entry, e)),
+        };
+        match self.strategy {
+            LinkStrategy::Symlink => {
+                Ok(meta.file_type().is_symlink() && link_target(&entry).await? == source)
+            }
+            // A mirror is ours when it shares a file's inode with the
+            // source. No file to compare means no proof, so it stays.
+            LinkStrategy::Hardlink => {
+                if !meta.is_dir() {
+                    return Ok(false);
+                }
+                let Some(name) = first_file_name(source).await? else {
+                    return Ok(false);
+                };
+                let mirrored = entry.join(&name);
+                if fs::symlink_metadata(&mirrored).await.is_err() {
+                    return Ok(false);
+                }
+                same_inode(&source.join(&name), &mirrored).await
+            }
+        }
+    }
+
+    /// After the episode `source` is linked here as `relative`, remove
+    /// from every other root of this library the links for the same
+    /// episode that come from the same series of the same storage: this
+    /// release, or an older release of it that an upgrade replaced.
+    /// As with [`Self::prune_movie_elsewhere`], a link served by another
+    /// instance's storage stays.
+    ///
+    /// Under the hardlink strategy an older release cannot be traced to
+    /// its storage, so only a link to this very file goes.
+    ///
+    /// # Errors
+    ///
+    /// - [`LinkError::InvalidRelativePath`] if `relative` is absolute or contains `..`.
+    /// - [`LinkError::Io`] / [`LinkError::PermissionDenied`] on filesystem failure.
+    pub async fn prune_episode_elsewhere(
+        &self,
+        source: &Path,
+        relative: &Path,
+    ) -> Result<(), LinkError> {
+        reject_unsafe_relative(relative)?;
+        let wanted = EpisodeOrigin {
+            source,
+            name: relative.file_name(),
+            episode: relative
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(parse_season_episode),
+            series_dir: series_source_dir(source, relative),
+        };
+        for other in self.other_roots() {
+            for entry in other.episode_links_from(relative, &wanted).await? {
+                other.unlink_absolute(&entry).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn episode_links_from(
+        &self,
+        relative: &Path,
+        wanted: &EpisodeOrigin<'_>,
+    ) -> Result<Vec<PathBuf>, LinkError> {
+        let target = self.library_root.join(relative);
+        let Some(season_dir) = target.parent() else {
+            return Ok(Vec::new());
+        };
+        let mut entries = match fs::read_dir(season_dir).await {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(LinkError::from_io(season_dir.to_path_buf(), e)),
+        };
+        let mut found = Vec::new();
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| LinkError::from_io(season_dir.to_path_buf(), e))?
+        {
+            let name = entry.file_name();
+            let exact = Some(name.as_os_str()) == wanted.name;
+            let same_episode = wanted.episode.is_some()
+                && name.to_str().and_then(parse_season_episode) == wanted.episode;
+            if (exact || same_episode)
+                && self
+                    .is_episode_link_from(&entry.path(), exact, wanted)
+                    .await?
+            {
+                found.push(entry.path());
+            }
+        }
+        Ok(found)
+    }
+
+    async fn is_episode_link_from(
+        &self,
+        entry: &Path,
+        exact: bool,
+        wanted: &EpisodeOrigin<'_>,
+    ) -> Result<bool, LinkError> {
+        let meta = fs::symlink_metadata(entry)
+            .await
+            .map_err(|e| LinkError::from_io(entry.to_path_buf(), e))?;
+        match self.strategy {
+            // Read without following: an upgrade's old release is gone
+            // from storage, so its link dangles.
+            LinkStrategy::Symlink => {
+                if !meta.file_type().is_symlink() {
+                    return Ok(false);
+                }
+                let target = link_target(entry).await?;
+                Ok(target == wanted.source
+                    || wanted.series_dir.is_some_and(|dir| target.starts_with(dir)))
+            }
+            LinkStrategy::Hardlink => Ok(exact && same_inode(wanted.source, entry).await?),
+        }
+    }
+}
+
+/// What identifies the links an episode import may prune elsewhere.
+struct EpisodeOrigin<'a> {
+    source: &'a Path,
+    name: Option<&'a std::ffi::OsStr>,
+    episode: Option<(u32, u32)>,
+    /// The series folder in the source's storage: `source` with
+    /// `relative`'s season and file components taken off.
+    series_dir: Option<&'a Path>,
+}
+
+/// The series folder `source` lives in, when `source` ends with
+/// `relative` (`Series/Season 1/file.mkv` gives `<storage>/Series`).
+fn series_source_dir<'a>(source: &'a Path, relative: &Path) -> Option<&'a Path> {
+    let depth = relative.components().count();
+    if depth < 2 || !source.ends_with(relative) {
+        return None;
+    }
+    source.ancestors().nth(depth - 1)
+}
+
+/// The name of the first regular file directly in `dir`, if any.
+async fn first_file_name(dir: &Path) -> Result<Option<std::ffi::OsString>, LinkError> {
+    let mut entries = match fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(LinkError::from_io(dir.to_path_buf(), e)),
+    };
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|e| LinkError::from_io(dir.to_path_buf(), e))?
+    {
+        let is_file = entry
+            .file_type()
+            .await
+            .map_err(|e| LinkError::from_io(entry.path(), e))?
+            .is_file();
+        if is_file {
+            return Ok(Some(entry.file_name()));
+        }
+    }
+    Ok(None)
 }
 
 // ---------------------------------------------------------------------

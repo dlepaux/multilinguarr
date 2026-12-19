@@ -661,6 +661,7 @@ async fn instance_rejects_bad_library_routes() {
     seed_language(&app).await;
     let bad = [
         json!([{ "tag": "  ", "library_path": "/srv/media/library/kids" }]),
+        json!([{ "tag": "kids tv", "library_path": "/srv/media/library/kids" }]),
         json!([{ "tag": "kids", "library_path": "relative/kids" }]),
         json!([{ "tag": "kids", "library_path": "/srv/media/library/kids/../movies/fr" }]),
         json!([{ "tag": "kids", "library_path": "/srv/media/library/movies/fr/kids" }]),
@@ -686,4 +687,69 @@ async fn instance_rejects_bad_library_routes() {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "accepted {routes}");
     }
+}
+
+#[tokio::test]
+async fn instance_rejects_a_route_over_another_instance_and_vice_versa() {
+    let (app, _) = setup().await;
+    seed_language(&app).await;
+    let mut en = instance_with_routes(&json!([
+        { "tag": "kids", "library_path": "/srv/media/library/kids/movies/en" }
+    ]));
+    en["name"] = json!("radarr-en");
+    en["storage_path"] = json!("/srv/media/storage/radarr-en");
+    en["library_path"] = json!("/srv/media/library/movies/en");
+    let resp = app
+        .clone()
+        .oneshot(authed_json(Method::POST, "/api/v1/instances", en))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // A route over another instance's storage, its library or its route:
+    // an import's prune at that root would reach files it must not.
+    let bad = [
+        "/srv/media/storage/radarr-en",
+        "/srv/media/library/movies/en",
+        "/srv/media/library/kids/movies/en",
+    ];
+    for path in bad {
+        let routes = json!([{ "tag": "kids", "library_path": path }]);
+        let resp = app
+            .clone()
+            .oneshot(authed_json(
+                Method::POST,
+                "/api/v1/instances",
+                instance_with_routes(&routes),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "accepted {path}");
+    }
+
+    // The same check runs on update, and in the other direction: an
+    // instance's own library under another instance's route.
+    let ok = json!([{ "tag": "kids", "library_path": "/srv/media/library/kids/movies/fr" }]);
+    let resp = app
+        .clone()
+        .oneshot(authed_json(
+            Method::POST,
+            "/api/v1/instances",
+            instance_with_routes(&ok),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let mut moved = instance_with_routes(&ok);
+    moved["library_path"] = json!("/srv/media/library/kids/movies/en/fr");
+    let resp = app
+        .clone()
+        .oneshot(authed_json(
+            Method::PUT,
+            "/api/v1/instances/radarr-fr",
+            moved,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }

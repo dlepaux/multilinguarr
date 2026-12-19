@@ -986,3 +986,161 @@ mod routes {
         );
     }
 }
+
+// ---------- prune at the other roots (library routes) ----------
+
+mod prune {
+    use super::{write_file, InstanceConfig, InstanceKind, LinkManager, LinkStrategy};
+    use crate::config::LibraryRoute;
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+    use tokio::fs;
+
+    /// One library (default root + kids root), fed by its own storage
+    /// and by a sibling's storage.
+    struct Rig {
+        _tmp: TempDir,
+        own: PathBuf,
+        sibling: PathBuf,
+        default_root: PathBuf,
+        kids_root: PathBuf,
+    }
+
+    impl Rig {
+        async fn new() -> Self {
+            let tmp = TempDir::new().unwrap();
+            let p = |s: &str| tmp.path().join(s);
+            let rig = Self {
+                own: p("storage/en"),
+                sibling: p("storage/fr"),
+                default_root: p("library/en"),
+                kids_root: p("library/kids/en"),
+                _tmp: tmp,
+            };
+            for dir in [&rig.own, &rig.sibling, &rig.default_root, &rig.kids_root] {
+                fs::create_dir_all(dir).await.unwrap();
+            }
+            rig
+        }
+
+        fn kids(&self, kind: InstanceKind, strategy: LinkStrategy) -> LinkManager {
+            LinkManager::from_instance(&InstanceConfig {
+                name: "en".to_owned(),
+                kind,
+                language: "en".to_owned(),
+                url: "http://localhost".to_owned(),
+                api_key: "k".to_owned(),
+                storage_path: self.own.clone(),
+                library_path: self.default_root.clone(),
+                library_routes: vec![LibraryRoute {
+                    tag: "kids".to_owned(),
+                    library_path: self.kids_root.clone(),
+                }],
+                link_strategy: strategy,
+                propagate_delete: true,
+            })
+            .for_tags(&["kids".to_owned()])
+        }
+    }
+
+    async fn exists(path: &Path) -> bool {
+        fs::symlink_metadata(path).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn movie_prune_removes_this_source_and_keeps_a_sibling_link() {
+        let rig = Rig::new().await;
+        let mgr = rig.kids(InstanceKind::Radarr, LinkStrategy::Symlink);
+        let fr_cars = rig.sibling.join("Cars (2006)");
+        write_file(&fr_cars.join("cars.mkv"), "fr").await;
+        let en_cars = rig.own.join("Cars (2006)");
+        write_file(&en_cars.join("cars.mkv"), "en").await;
+
+        // Retagged on fr: fr's link moves. en's own untagged copy, linked
+        // at the default root, is not fr's to remove.
+        fs::symlink(&en_cars, rig.default_root.join("Cars (2006)"))
+            .await
+            .unwrap();
+        mgr.link_movie_from(&fr_cars, "Cars (2006)").await.unwrap();
+        mgr.prune_movie_elsewhere(&fr_cars, "Cars (2006)")
+            .await
+            .unwrap();
+        assert!(exists(&rig.default_root.join("Cars (2006)")).await);
+
+        // Its own link at the default root does go.
+        fs::remove_file(rig.default_root.join("Cars (2006)"))
+            .await
+            .unwrap();
+        fs::symlink(&fr_cars, rig.default_root.join("Cars (2006)"))
+            .await
+            .unwrap();
+        mgr.prune_movie_elsewhere(&fr_cars, "Cars (2006)")
+            .await
+            .unwrap();
+        assert!(!exists(&rig.default_root.join("Cars (2006)")).await);
+        assert!(exists(&rig.kids_root.join("Cars (2006)")).await);
+    }
+
+    #[tokio::test]
+    async fn episode_prune_removes_an_older_release_and_keeps_a_sibling_one() {
+        let rig = Rig::new().await;
+        let mgr = rig.kids(InstanceKind::Sonarr, LinkStrategy::Symlink);
+        let season = "Bluey/Season 01";
+        let new_rel = PathBuf::from(format!("{season}/Bluey.S01E01.NEW.mkv"));
+        let source = rig.own.join(&new_rel);
+        write_file(&source, "new").await;
+        let old_dir = rig.default_root.join(season);
+        fs::create_dir_all(&old_dir).await.unwrap();
+        // The upgrade deleted the old release from storage: its link dangles.
+        fs::symlink(
+            rig.own.join(format!("{season}/Bluey.S01E01.OLD.mkv")),
+            old_dir.join("Bluey.S01E01.OLD.mkv"),
+        )
+        .await
+        .unwrap();
+        let sibling_file = rig.sibling.join(format!("{season}/Bluey.S01E02.FR.mkv"));
+        write_file(&sibling_file, "fr").await;
+        fs::symlink(&sibling_file, old_dir.join("Bluey.S01E02.FR.mkv"))
+            .await
+            .unwrap();
+        let other_episode = rig.own.join(format!("{season}/Bluey.S01E03.mkv"));
+        write_file(&other_episode, "e3").await;
+        fs::symlink(&other_episode, old_dir.join("Bluey.S01E03.mkv"))
+            .await
+            .unwrap();
+
+        mgr.link_episode_from(&source, &new_rel).await.unwrap();
+        mgr.prune_episode_elsewhere(&source, &new_rel)
+            .await
+            .unwrap();
+
+        assert!(!exists(&old_dir.join("Bluey.S01E01.OLD.mkv")).await);
+        assert!(exists(&old_dir.join("Bluey.S01E02.FR.mkv")).await);
+        // Another episode of the series moves at its own import.
+        assert!(exists(&old_dir.join("Bluey.S01E03.mkv")).await);
+        assert!(exists(&rig.kids_root.join(&new_rel)).await);
+    }
+
+    #[tokio::test]
+    async fn hardlink_movie_prune_needs_a_shared_inode() {
+        let rig = Rig::new().await;
+        let mgr = rig.kids(InstanceKind::Radarr, LinkStrategy::Hardlink);
+        let up = rig.own.join("Up (2009)");
+        write_file(&up.join("up.mkv"), "up").await;
+        let foreign = rig.default_root.join("Up (2009)");
+        write_file(&foreign.join("up.mkv"), "another copy").await;
+
+        mgr.link_movie_from(&up, "Up (2009)").await.unwrap();
+        mgr.prune_movie_elsewhere(&up, "Up (2009)").await.unwrap();
+        assert!(exists(&foreign).await, "a mirror of another file stayed");
+
+        fs::remove_dir_all(&foreign).await.unwrap();
+        fs::create_dir_all(&foreign).await.unwrap();
+        fs::hard_link(up.join("up.mkv"), foreign.join("up.mkv"))
+            .await
+            .unwrap();
+        mgr.prune_movie_elsewhere(&up, "Up (2009)").await.unwrap();
+        assert!(!exists(&foreign).await);
+        assert!(exists(&up.join("up.mkv")).await);
+    }
+}

@@ -300,10 +300,10 @@ async fn link_radarr_alternate<P: FfprobeProber>(
     link_movie_with_log(mgr, movie, &alternate.name).await
 }
 
-/// Link the movie under the root its tags route to, then remove it from
-/// the instance's other roots: a routed title lives in one library, and
-/// a retagged one moves. The removal waits for the new link, so a
-/// hardlink mirror never loses its last link.
+/// Link the movie under the root its tags route to, then remove this
+/// source's link from the library's other roots: a routed title lives in
+/// one library, and a retagged one moves. The removal waits for the new
+/// link, so a hardlink mirror never loses its last link.
 async fn link_movie_with_log(
     mgr: &LinkManager,
     movie: &MovieLink<'_>,
@@ -318,9 +318,8 @@ async fn link_movie_with_log(
         )
         .increment(1);
     }
-    for other in mgr.other_roots() {
-        other.unlink_movie(movie.folder_name).await?;
-    }
+    mgr.prune_movie_elsewhere(movie.source, movie.folder_name)
+        .await?;
     info!(target = %target_name, root = %mgr.library_root().display(), ?action, "movie linked");
     Ok(())
 }
@@ -670,11 +669,10 @@ async fn link_episode_with_log(
         )
         .increment(1);
     }
-    // Only this episode leaves the other roots: the rest of a retagged
-    // series moves at its own import or at the next regenerate sweep.
-    for other in mgr.other_roots() {
-        other.unlink_episode(relative).await?;
-    }
+    // Only this episode leaves the other roots, with any older release of
+    // it. The rest of a retagged series moves at its own imports or at the
+    // next regenerate: Sonarr sends no event when a tag changes.
+    mgr.prune_episode_elsewhere(source, relative).await?;
     info!(target = %target_name, root = %mgr.library_root().display(), ?action, "episode linked");
     Ok(())
 }

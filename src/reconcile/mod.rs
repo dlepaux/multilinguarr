@@ -577,21 +577,21 @@ async fn apply_links<P: FfprobeProber>(
     }
 }
 
-/// Remove a just-linked title from its library's other roots, so a
-/// routed title lives in one library and a retagged one moves. Runs
-/// after the new link exists: a hardlink mirror never loses its last
-/// link.
+/// Remove a just-linked title's own links from its library's other
+/// roots, so a routed title lives in one library and a retagged one
+/// moves. Runs after the new link exists: a hardlink mirror never loses
+/// its last link. Links served by another instance stay.
 async fn unlink_from_other_roots(
     mgr: &LinkManager,
     spec: &LinkSpec<'_>,
 ) -> Result<(), crate::link::LinkError> {
-    for other in mgr.other_roots() {
-        match spec.relative_episode {
-            Some(rel) => other.unlink_episode(rel).await?,
-            None => other.unlink_movie(spec.display_name).await?,
+    match spec.relative_episode {
+        Some(rel) => mgr.prune_episode_elsewhere(spec.source_path, rel).await,
+        None => {
+            mgr.prune_movie_elsewhere(spec.source_path, spec.display_name)
+                .await
         }
     }
-    Ok(())
 }
 
 /// Outcome of the per-library episode de-duplication check.

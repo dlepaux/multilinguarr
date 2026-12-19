@@ -54,6 +54,16 @@ fn validate_routes(
                 "library route tag is required".to_owned(),
             ));
         }
+        // The arrs accept only this charset in a label, so any other tag
+        // could never match a title.
+        if !tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(ApiError::BadRequest(format!(
+                "library route tag '{tag}' may use only a-z, 0-9 and '-'"
+            )));
+        }
         if valid.iter().any(|r| r.tag == tag) {
             return Err(ApiError::BadRequest(format!(
                 "library route tag '{tag}' is listed twice"
@@ -90,6 +100,50 @@ fn validate_routes(
         });
     }
     Ok(valid)
+}
+
+/// Checks `inst`'s routes against every other instance. An import
+/// prunes a title at each of its library's other roots, so a route over
+/// another instance's storage or library would reach files it must not.
+/// Default library paths are not compared with each other: they were
+/// never required to differ, and only routes are pruned.
+fn check_routes_across(inst: &InstanceConfig, all: &[InstanceConfig]) -> Result<(), ApiError> {
+    let overlap = |a: &FsPath, b: &FsPath| a.starts_with(b) || b.starts_with(a);
+    for other in all.iter().filter(|o| o.name != inst.name) {
+        let their_routes = || {
+            other
+                .library_routes
+                .iter()
+                .map(|r| r.library_path.as_path())
+        };
+        let theirs: Vec<&FsPath> = [other.storage_path.as_path(), other.library_path.as_path()]
+            .into_iter()
+            .chain(their_routes())
+            .collect();
+        for route in &inst.library_routes {
+            if let Some(hit) = theirs.iter().find(|p| overlap(&route.library_path, p)) {
+                return Err(ApiError::BadRequest(format!(
+                    "library route '{}': {} overlaps a path of instance '{}': {}",
+                    route.tag,
+                    route.library_path.display(),
+                    other.name,
+                    hit.display()
+                )));
+            }
+        }
+        let ours = [inst.storage_path.as_path(), inst.library_path.as_path()];
+        for route in their_routes() {
+            if let Some(hit) = ours.iter().find(|p| overlap(route, p)) {
+                return Err(ApiError::BadRequest(format!(
+                    "{} overlaps a library route of instance '{}': {}",
+                    hit.display(),
+                    other.name,
+                    route.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 const fn default_true() -> bool {
@@ -231,6 +285,7 @@ pub async fn create(
         )));
     }
     let inst: InstanceConfig = body.try_into()?;
+    check_routes_across(&inst, &state.repo.list_instances().await?)?;
     state.repo.insert_instance(&inst).await?;
     Ok((StatusCode::CREATED, Json(InstanceDto::from(inst))))
 }
@@ -262,6 +317,7 @@ pub async fn update(
         )));
     }
     let inst: InstanceConfig = body.try_into()?;
+    check_routes_across(&inst, &state.repo.list_instances().await?)?;
     let updated = state.repo.update_instance(&inst).await?;
     if !updated {
         return Err(ApiError::NotFound(format!("instance '{name}' not found")));

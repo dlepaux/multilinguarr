@@ -48,8 +48,6 @@ fn record_add_outcome(source: &str, target: &str, outcome: &'static str) {
     .increment(1);
 }
 
-/// True when the title's original language is `instance`'s own. An unknown
-/// original language (a record without one) keeps the cross-add.
 /// The source title's tags that name one of `target`'s library routes:
 /// the sibling copy needs them to land in the same kind of library.
 /// Other tags stay behind, because an arr tag also picks indexers,
@@ -67,6 +65,8 @@ fn routed_tags(target: &InstanceConfig, source_tags: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// True when the title's original language is `instance`'s own. An unknown
+/// original language (a record without one) keeps the cross-add.
 fn is_own_language_original<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     instance: &InstanceConfig,
