@@ -1,3 +1,17 @@
+# [1.5.0](https://github.com/dlepaux/multilinguarr/compare/v1.4.4...v1.5.0) (2026-12-19)
+
+
+### Bug Fixes
+
+* **link:** keep a link that vanished mid-prune and declare the hardlink limit, as the re-review asked (MED-111) ([0b67d16](https://github.com/dlepaux/multilinguarr/commit/0b67d16e4fe30b345a6a44bd4b1b74a27d69637f))
+* **link:** prune only a title's own links at the other roots, so instances whose tags disagree never delete each other's links (MED-111) ([e575f6b](https://github.com/dlepaux/multilinguarr/commit/e575f6b445d6ef0803c2cb6cdf82f10b83cb2a13))
+
+
+### Features
+
+* **config:** tag-routed library roots per instance, so a tagged title can live in its own library (MED-111) ([087d2bc](https://github.com/dlepaux/multilinguarr/commit/087d2bceddb74ab951f585ef3e317b6b73d07119))
+* **link:** route each title to the library its arr tags name, so a kids title lives in a kids library (MED-111) ([ca08660](https://github.com/dlepaux/multilinguarr/commit/ca08660ad9854fb1fd5f900cd3efce11aad25da4))
+
 ## [1.4.4](https://github.com/dlepaux/multilinguarr/compare/v1.4.3...v1.4.4) (2026-12-07)
 
 
