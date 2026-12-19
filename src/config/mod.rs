@@ -14,5 +14,5 @@ pub use error::ConfigError;
 pub use repo::ConfigRepo;
 pub use types::{
     Config, InstanceConfig, InstanceKind, JellyfinConfig, LanguageDefinition, LanguagesConfig,
-    LinkStrategy, QueueConfig,
+    LibraryRoute, LinkStrategy, QueueConfig,
 };

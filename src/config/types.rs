@@ -4,9 +4,9 @@
 //! `Arc<Config>` for cheap sharing across async tasks.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Instance engine — Radarr or Sonarr.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -67,10 +67,44 @@ pub struct InstanceConfig {
     pub api_key: String,
     pub storage_path: PathBuf,
     pub library_path: PathBuf,
+    /// Extra library roots, each serving the titles that carry one arr tag
+    /// (for example a `kids` tag routed to a kids library). A routed title
+    /// is linked under its route's root only, never under `library_path`.
+    pub library_routes: Vec<LibraryRoute>,
     pub link_strategy: LinkStrategy,
     /// When `true`, deletes on this instance fan out to other
     /// instances via the arr API. Defaults to `true`. See story 08b.
     pub propagate_delete: bool,
+}
+
+/// A library root for the titles carrying `tag` in the arr.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryRoute {
+    /// The arr tag label, matched case-insensitively.
+    pub tag: String,
+    pub library_path: PathBuf,
+}
+
+impl InstanceConfig {
+    /// The library root a title with these arr tag labels belongs in: the
+    /// first route whose tag it carries, else the default `library_path`.
+    /// Routes are ordered, so a title carrying two routed tags lands in the
+    /// first one configured.
+    #[must_use]
+    pub fn library_root_for(&self, tags: &[String]) -> &Path {
+        self.library_routes
+            .iter()
+            .find(|route| tags.iter().any(|t| t.eq_ignore_ascii_case(&route.tag)))
+            .map_or(self.library_path.as_path(), |route| {
+                route.library_path.as_path()
+            })
+    }
+
+    /// Every library root of this instance, the default one first.
+    pub fn library_roots(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.library_path.as_path())
+            .chain(self.library_routes.iter().map(|r| r.library_path.as_path()))
+    }
 }
 
 #[derive(Debug, Clone)]

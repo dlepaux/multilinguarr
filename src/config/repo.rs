@@ -10,7 +10,7 @@ use sqlx::{Pool, Sqlite};
 
 use super::types::{
     Config, InstanceConfig, InstanceKind, JellyfinConfig, LanguageDefinition, LanguagesConfig,
-    LinkStrategy, QueueConfig,
+    LibraryRoute, LinkStrategy, QueueConfig,
 };
 
 /// Config repository backed by `SQLite`.
@@ -67,6 +67,7 @@ struct InstanceRow {
     api_key: String,
     storage_path: String,
     library_path: String,
+    library_routes: String, // JSON array of LibraryRoute
     link_strategy: String,
     propagate_delete: bool,
 }
@@ -89,6 +90,13 @@ impl InstanceRow {
                 LinkStrategy::Symlink
             }
         };
+        // A corrupt column loses the routes, not the instance: its titles fall
+        // back to the default library rather than going unlinked.
+        let library_routes: Vec<LibraryRoute> = serde_json::from_str(&self.library_routes)
+            .unwrap_or_else(|e| {
+                tracing::warn!(instance = %self.name, error = %e, "corrupt library_routes in DB — defaulting to none");
+                vec![]
+            });
         InstanceConfig {
             name: self.name,
             kind,
@@ -97,6 +105,7 @@ impl InstanceRow {
             api_key: self.api_key,
             storage_path: PathBuf::from(self.storage_path),
             library_path: PathBuf::from(self.library_path),
+            library_routes,
             link_strategy,
             propagate_delete: self.propagate_delete,
         }
@@ -111,6 +120,11 @@ impl InstanceRow {
 struct JellyfinRow {
     url: String,
     api_key: String,
+}
+
+fn routes_json(routes: &[LibraryRoute]) -> String {
+    // A Vec of plain structs always serializes.
+    serde_json::to_string(routes).unwrap_or_else(|_| "[]".to_owned())
 }
 
 impl ConfigRepo {
@@ -258,8 +272,8 @@ impl ConfigRepo {
         };
         sqlx::query(
             "INSERT INTO instances \
-             (name, kind, language, url, api_key, storage_path, library_path, link_strategy, propagate_delete) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (name, kind, language, url, api_key, storage_path, library_path, library_routes, link_strategy, propagate_delete) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&inst.name)
         .bind(kind)
@@ -268,6 +282,7 @@ impl ConfigRepo {
         .bind(&inst.api_key)
         .bind(inst.storage_path.to_str().unwrap_or_default())
         .bind(inst.library_path.to_str().unwrap_or_default())
+        .bind(routes_json(&inst.library_routes))
         .bind(strategy)
         .bind(inst.propagate_delete)
         .execute(&self.pool)
@@ -291,7 +306,7 @@ impl ConfigRepo {
         };
         let result = sqlx::query(
             "UPDATE instances SET kind = ?, language = ?, url = ?, api_key = ?, \
-             storage_path = ?, library_path = ?, link_strategy = ?, propagate_delete = ? \
+             storage_path = ?, library_path = ?, library_routes = ?, link_strategy = ?, propagate_delete = ? \
              WHERE name = ?",
         )
         .bind(kind)
@@ -300,6 +315,7 @@ impl ConfigRepo {
         .bind(&inst.api_key)
         .bind(inst.storage_path.to_str().unwrap_or_default())
         .bind(inst.library_path.to_str().unwrap_or_default())
+        .bind(routes_json(&inst.library_routes))
         .bind(strategy)
         .bind(inst.propagate_delete)
         .bind(&inst.name)

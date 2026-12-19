@@ -1,6 +1,6 @@
 //! CRUD endpoints for arr instances.
 
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 
 use super::error::ApiError;
 use super::state::ApiState;
-use crate::config::{InstanceConfig, InstanceKind, LinkStrategy};
+use crate::config::{InstanceConfig, InstanceKind, LibraryRoute, LinkStrategy};
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct InstanceDto {
@@ -23,9 +23,67 @@ pub struct InstanceDto {
     pub api_key: String,
     pub storage_path: String,
     pub library_path: String,
+    /// Tag-routed library roots, in priority order. Optional.
+    #[serde(default)]
+    pub library_routes: Vec<LibraryRouteDto>,
     pub link_strategy: String,
     #[serde(default = "default_true")]
     pub propagate_delete: bool,
+}
+
+/// Titles carrying the arr tag `tag` are linked under `library_path` instead
+/// of the instance's default library.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LibraryRouteDto {
+    pub tag: String,
+    pub library_path: String,
+}
+
+/// Checks the routes against each other and the instance's own paths, and
+/// normalises each tag to the lowercase label the arrs store.
+fn validate_routes(
+    routes: Vec<LibraryRouteDto>,
+    storage_path: &FsPath,
+    library_path: &FsPath,
+) -> Result<Vec<LibraryRoute>, ApiError> {
+    let mut valid: Vec<LibraryRoute> = Vec::with_capacity(routes.len());
+    for route in routes {
+        let tag = route.tag.trim().to_lowercase();
+        if tag.is_empty() {
+            return Err(ApiError::BadRequest(
+                "library route tag is required".to_owned(),
+            ));
+        }
+        if valid.iter().any(|r| r.tag == tag) {
+            return Err(ApiError::BadRequest(format!(
+                "library route tag '{tag}' is listed twice"
+            )));
+        }
+        let path = PathBuf::from(&route.library_path);
+        if !path.is_absolute() {
+            return Err(ApiError::BadRequest(format!(
+                "library route '{tag}': library_path must be absolute"
+            )));
+        }
+        // A root inside another would show one library's titles in the other.
+        let others = [storage_path, library_path]
+            .into_iter()
+            .chain(valid.iter().map(|r| r.library_path.as_path()));
+        for other in others {
+            if path.starts_with(other) || other.starts_with(&path) {
+                return Err(ApiError::BadRequest(format!(
+                    "library route '{tag}': {} overlaps {}",
+                    path.display(),
+                    other.display()
+                )));
+            }
+        }
+        valid.push(LibraryRoute {
+            tag,
+            library_path: path,
+        });
+    }
+    Ok(valid)
 }
 
 const fn default_true() -> bool {
@@ -45,6 +103,14 @@ impl From<InstanceConfig> for InstanceDto {
             api_key: "***".to_owned(),
             storage_path: inst.storage_path.to_string_lossy().into_owned(),
             library_path: inst.library_path.to_string_lossy().into_owned(),
+            library_routes: inst
+                .library_routes
+                .into_iter()
+                .map(|r| LibraryRouteDto {
+                    tag: r.tag,
+                    library_path: r.library_path.to_string_lossy().into_owned(),
+                })
+                .collect(),
             link_strategy: match inst.link_strategy {
                 LinkStrategy::Symlink => "symlink".to_owned(),
                 LinkStrategy::Hardlink => "hardlink".to_owned(),
@@ -76,14 +142,18 @@ impl TryFrom<InstanceDto> for InstanceConfig {
                 )))
             }
         };
+        let storage_path = PathBuf::from(dto.storage_path);
+        let library_path = PathBuf::from(dto.library_path);
+        let library_routes = validate_routes(dto.library_routes, &storage_path, &library_path)?;
         Ok(Self {
             name: dto.name,
             kind,
             language: dto.language,
             url: dto.url,
             api_key: dto.api_key,
-            storage_path: PathBuf::from(dto.storage_path),
-            library_path: PathBuf::from(dto.library_path),
+            storage_path,
+            library_path,
+            library_routes,
             link_strategy,
             propagate_delete: dto.propagate_delete,
         })

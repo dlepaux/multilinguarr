@@ -159,6 +159,15 @@ pub async fn instances_schema() -> impl IntoResponse {
                 hint: None,
             },
             Field {
+                name: "library_routes",
+                value_type: "object[]",
+                required: false,
+                default: Some(json!([])),
+                options: None,
+                example: Some(r#"[{"tag": "kids", "library_path": "/srv/media/library/kids/movies/fr"}]"#),
+                hint: Some("Titles with this arr tag go to this library instead; the first matching tag wins"),
+            },
+            Field {
                 name: "link_strategy",
                 value_type: "select",
                 required: true,
