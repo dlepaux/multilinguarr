@@ -116,7 +116,7 @@ An instance can send the titles that carry an arr tag to a library of their own,
 - Give every instance of a type the same tags, each with its own root (`kids/movies/fr`, `kids/movies/en`, …). A file is routed by the tags of the instance that owns it, so a title tagged on one instance only ends up split across libraries.
 - When a cross-instance add creates the title on a sibling, it carries the source title's routed tags, creating them on the sibling if needed. Other tags stay behind, because arr tags also select indexers, download clients and release profiles.
 - Tagging or untagging a title moves it at its next import: a whole movie, or a series one episode at a time. The arrs send no event when a tag changes, so to move titles already on disk, run [regeneration](how-it-works.md#regeneration) after retagging.
-- Moving a title removes only the links to that instance's own files. A link at another root served by another instance's file stays: when two instances' tags disagree, the title shows in both libraries rather than one instance deleting the other's link.
+- Moving a title removes only the links to that instance's own files. A link at another root served by another instance's file stays: when two instances' tags disagree, the title shows in both libraries rather than one instance deleting the other's link. Under the `hardlink` strategy a link is recognised by its inode, so when one instance's file is a hardlink of another's, that guarantee does not hold: give both instances the same tags.
 
 ### 4. Complete setup
 

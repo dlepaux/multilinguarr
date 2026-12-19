@@ -657,9 +657,13 @@ impl LinkManager {
         exact: bool,
         wanted: &EpisodeOrigin<'_>,
     ) -> Result<bool, LinkError> {
-        let meta = fs::symlink_metadata(entry)
-            .await
-            .map_err(|e| LinkError::from_io(entry.to_path_buf(), e))?;
+        // Gone since the directory was read (a concurrent unlink): not
+        // ours to prune, and no reason to fail an import already linked.
+        let meta = match fs::symlink_metadata(entry).await {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(LinkError::from_io(entry.to_path_buf(), e)),
+        };
         match self.strategy {
             // Read without following: an upgrade's old release is gone
             // from storage, so its link dangles.
