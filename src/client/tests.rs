@@ -39,6 +39,7 @@ fn test_instance(kind: InstanceKind, url: String) -> InstanceConfig {
         api_key: "secret".to_owned(),
         storage_path: "/tmp/storage".into(),
         library_path: "/tmp/library".into(),
+        library_routes: vec![],
         link_strategy: LinkStrategy::Symlink,
         propagate_delete: true,
     }
@@ -97,6 +98,7 @@ async fn radarr_add_movie_serializes_request_body() {
             "qualityProfileId": 1,
             "rootFolderPath": "/movies",
             "monitored": true,
+            "tags": [3],
             "addOptions": { "searchForMovie": true }
         })))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({
@@ -118,6 +120,7 @@ async fn radarr_add_movie_serializes_request_body() {
         quality_profile_id: 1,
         root_folder_path: "/movies".to_owned(),
         monitored: true,
+        tags: vec![3],
         add_options: AddMovieOptions {
             search_for_movie: true,
         },
@@ -382,6 +385,7 @@ fn add_series_request(tvdb_id: u32) -> AddSeriesRequest {
         season_folder: true,
         monitored: true,
         seasons: vec![],
+        tags: vec![],
         add_options: AddSeriesOptions {
             search_for_missing_episodes: true,
         },
@@ -396,6 +400,7 @@ fn add_movie_request(tmdb_id: u32) -> AddMovieRequest {
         quality_profile_id: 1,
         root_folder_path: "/movies".to_owned(),
         monitored: true,
+        tags: vec![],
         add_options: AddMovieOptions {
             search_for_movie: true,
         },
@@ -721,4 +726,47 @@ async fn add_movie_409_with_unrelated_constraint_propagates_error() {
         "expected Conflict, got {err:?}"
     );
     assert!(!err.is_transient());
+}
+
+// ---------------- Tags ----------------
+
+#[tokio::test]
+async fn resolve_tag_ids_reuses_a_label_case_insensitively_and_creates_a_missing_one() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/tag"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "id": 1, "label": "kids" },
+            { "id": 2, "label": "4k" }
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v3/tag"))
+        .and(body_json(json!({ "label": "anime" })))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_json(json!({ "id": 7, "label": "anime" })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = SonarrClient::new(test_http(&server, RetryPolicy::no_retry()));
+    let ids = client
+        .resolve_tag_ids(&["KIDS".to_owned(), "anime".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(ids, vec![1, 7]);
+}
+
+#[tokio::test]
+async fn resolve_tag_ids_asks_nothing_for_no_labels() {
+    let server = MockServer::start().await;
+    let client = RadarrClient::new(test_http(&server, RetryPolicy::no_retry()));
+    assert_eq!(
+        client.resolve_tag_ids(&[]).await.unwrap(),
+        Vec::<u32>::new()
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

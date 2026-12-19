@@ -65,6 +65,8 @@ An instance only deletes what lives in its own storage.
 - **Primary delete.** The primary's own library entry for the title goes. In every other library, the title's folder is walked entry by entry: a symlink into another instance's storage stays, along with the folder that holds it, and everything else goes. That means links into the primary's storage, links whose target is not recognised, and any regular file in the folder. A sibling that keeps its own episodes therefore keeps their links. The delete then propagates to the alternate instances, but only to a record that holds no file of its own: a Radarr movie with `hasFile: false`, or a Sonarr series whose `statistics.episodeFileCount` is 0. A sibling that holds a file keeps its record and its file, including one the add cascade asked to search. So once a sibling has downloaded, deleting the title on the primary leaves it alone, and it must be deleted on the sibling too. A Sonarr record that reports no statistics is also kept, since it cannot prove it owns nothing.
 - **Alternate delete.** Only the alternate's own library changes, and nothing propagates. The title's folder is walked the same way: a symlink into another instance's storage stays, whether its target is absolute or relative, because it serves that instance's file and regeneration cannot rebuild a hand-placed fallback link. Everything else goes.
 
+Deletes and upgrades look under every root of an instance, its default library and each [library route](configuration.md#library-routes-optional), so they still find a title whose tags changed since it was linked.
+
 Two limits apply to both kinds of delete:
 
 - **Host paths.** A link's target is compared as a path inside the container, so a link written with a host path is not recognised and goes.
@@ -79,3 +81,5 @@ Two limits apply to both kinds of delete:
 - For recovery (if links were accidentally deleted)
 
 Add `?dry_run=true` to preview what would be done without touching the filesystem.
+
+When an instance has [library routes](configuration.md#library-routes-optional), regeneration first reads every title's tags from that instance's arr. It links each title under the root its tags route to and removes it from the instance's other roots, so a retagged title moves. If an arr cannot be read, regeneration stops before touching anything: without the tags it would move every routed title back to the default library. Regeneration only removes a title from a root it is moving out of. A link whose file is gone stays where it is.

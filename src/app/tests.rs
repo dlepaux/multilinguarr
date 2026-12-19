@@ -55,6 +55,7 @@ fn test_config(storage_path: &std::path::Path, library_path: &std::path::Path) -
             api_key: "unused".to_owned(),
             storage_path: storage_path.to_path_buf(),
             library_path: library_path.to_path_buf(),
+            library_routes: vec![],
             link_strategy: LinkStrategy::Symlink,
             propagate_delete: true,
         }],

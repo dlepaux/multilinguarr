@@ -84,6 +84,8 @@ pub struct RadarrMovieRef {
     pub tmdb_id: u32,
     pub imdb_id: Option<String>,
     pub folder_path: Option<String>,
+    /// Tag labels on the movie, which pick its library route.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -157,6 +159,8 @@ pub struct SonarrSeriesRef {
     pub title: String,
     pub tvdb_id: u32,
     pub path: Option<String>,
+    /// Tag labels on the series, which pick its library route.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

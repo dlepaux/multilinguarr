@@ -7,7 +7,9 @@
 //!    metadata, leave the filesystem alone.
 //! 2. Resolve the folder/file name from the webhook payload (it
 //!    carries enough; we do not need to round-trip the arr API).
-//! 3. **Storage-aware unlink** in every affected library:
+//! 3. **Storage-aware unlink** in every affected library, at each of its
+//!    roots (the default one and every tag route), so a title whose
+//!    tags changed since it was linked is still found:
 //!    - Symlink instances: only remove links whose target lives
 //!      under the *source* instance's storage tree. A link that
 //!      points into another instance's storage is owned by that
@@ -256,7 +258,9 @@ async fn unlink_movie_everywhere_owned_by<P: FfprobeProber>(
         if target.kind != InstanceKind::Radarr {
             continue;
         }
-        unlink_storage_aware(mgr, target, source, &kept_roots, folder_name).await?;
+        for mgr in mgr.every_root() {
+            unlink_storage_aware(&mgr, target, source, &kept_roots, folder_name).await?;
+        }
     }
     Ok(())
 }
@@ -281,9 +285,12 @@ async fn unlink_movie_local_only(
     foreign_roots: &[PathBuf],
     folder_name: &str,
 ) -> Result<(), HandlerError> {
-    let kept = mgr
-        .unlink_folder_keeping(folder_name, foreign_roots)
-        .await?;
+    let mut kept = 0;
+    for mgr in mgr.every_root() {
+        kept += mgr
+            .unlink_folder_keeping(folder_name, foreign_roots)
+            .await?;
+    }
     info!(
         kept,
         "alternate movie delete — own library entry removed, foreign links kept"
@@ -301,7 +308,9 @@ async fn unlink_series_everywhere_owned_by<P: FfprobeProber>(
         if target.kind != InstanceKind::Sonarr {
             continue;
         }
-        unlink_storage_aware(mgr, target, source, &kept_roots, folder_name).await?;
+        for mgr in mgr.every_root() {
+            unlink_storage_aware(&mgr, target, source, &kept_roots, folder_name).await?;
+        }
     }
     Ok(())
 }
@@ -311,9 +320,12 @@ async fn unlink_series_local_only(
     foreign_roots: &[PathBuf],
     folder_name: &str,
 ) -> Result<(), HandlerError> {
-    let kept = mgr
-        .unlink_folder_keeping(folder_name, foreign_roots)
-        .await?;
+    let mut kept = 0;
+    for mgr in mgr.every_root() {
+        kept += mgr
+            .unlink_folder_keeping(folder_name, foreign_roots)
+            .await?;
+    }
     info!(
         kept,
         "alternate series delete — own links removed, foreign links kept"
@@ -330,12 +342,25 @@ async fn unlink_episode_everywhere_owned_by<P: FfprobeProber>(
         if target.kind != InstanceKind::Sonarr {
             continue;
         }
-        unlink_episode_storage_aware(mgr, target, source, relative).await?;
+        for mgr in mgr.every_root() {
+            unlink_episode_storage_aware(&mgr, target, source, relative).await?;
+        }
     }
     Ok(())
 }
 
 async fn unlink_episode_local_only(
+    mgr: &LinkManager,
+    foreign_roots: &[PathBuf],
+    relative: &Path,
+) -> Result<(), HandlerError> {
+    for mgr in mgr.every_root() {
+        unlink_episode_local_only_at_root(&mgr, foreign_roots, relative).await?;
+    }
+    Ok(())
+}
+
+async fn unlink_episode_local_only_at_root(
     mgr: &LinkManager,
     foreign_roots: &[PathBuf],
     relative: &Path,

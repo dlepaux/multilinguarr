@@ -596,3 +596,94 @@ async fn jobs_retry_not_found() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+fn instance_with_routes(routes: &Value) -> Value {
+    json!({
+        "name": "radarr-fr",
+        "type": "radarr",
+        "language": "fr",
+        "url": "http://radarr-fr:7878",
+        "api_key": "secret",
+        "storage_path": "/srv/media/storage/radarr-fr",
+        "library_path": "/srv/media/library/movies/fr",
+        "link_strategy": "symlink",
+        "library_routes": routes
+    })
+}
+
+#[tokio::test]
+async fn instance_library_routes_round_trip_with_the_tag_lowercased() {
+    let (app, _) = setup().await;
+    seed_language(&app).await;
+    let routes = json!([{ "tag": " Kids ", "library_path": "/srv/media/library/kids/movies/fr" }]);
+
+    let resp = app
+        .clone()
+        .oneshot(authed_json(
+            Method::POST,
+            "/api/v1/instances",
+            instance_with_routes(&routes),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = app
+        .clone()
+        .oneshot(authed_request(Method::GET, "/api/v1/instances/radarr-fr"))
+        .await
+        .unwrap();
+    let body = response_json(resp).await;
+    assert_eq!(
+        body["library_routes"],
+        json!([{ "tag": "kids", "library_path": "/srv/media/library/kids/movies/fr" }])
+    );
+}
+
+#[tokio::test]
+async fn instance_without_library_routes_reads_back_an_empty_list() {
+    let (app, _) = setup().await;
+    seed_language(&app).await;
+    let mut body = instance_with_routes(&json!([]));
+    body.as_object_mut().unwrap().remove("library_routes");
+    let resp = app
+        .clone()
+        .oneshot(authed_json(Method::POST, "/api/v1/instances", body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(response_json(resp).await["library_routes"], json!([]));
+}
+
+#[tokio::test]
+async fn instance_rejects_bad_library_routes() {
+    let (app, _) = setup().await;
+    seed_language(&app).await;
+    let bad = [
+        json!([{ "tag": "  ", "library_path": "/srv/media/library/kids" }]),
+        json!([{ "tag": "kids", "library_path": "relative/kids" }]),
+        json!([{ "tag": "kids", "library_path": "/srv/media/library/kids/../movies/fr" }]),
+        json!([{ "tag": "kids", "library_path": "/srv/media/library/movies/fr/kids" }]),
+        json!([{ "tag": "kids", "library_path": "/srv/media/storage/radarr-fr/kids" }]),
+        json!([
+            { "tag": "kids", "library_path": "/srv/media/library/kids" },
+            { "tag": "KIDS", "library_path": "/srv/media/library/kids2" }
+        ]),
+        json!([
+            { "tag": "kids", "library_path": "/srv/media/library/kids" },
+            { "tag": "toddlers", "library_path": "/srv/media/library/kids/toddlers" }
+        ]),
+    ];
+    for routes in bad {
+        let resp = app
+            .clone()
+            .oneshot(authed_json(
+                Method::POST,
+                "/api/v1/instances",
+                instance_with_routes(&routes),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "accepted {routes}");
+    }
+}

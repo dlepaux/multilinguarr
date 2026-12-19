@@ -22,7 +22,7 @@ use chrono::Utc;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::fs;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::delete::{
@@ -34,7 +34,7 @@ use super::registry::HandlerRegistry;
 use super::HandlerError;
 use crate::config::{
     Config, InstanceConfig, InstanceKind, JellyfinConfig, LanguageDefinition, LanguagesConfig,
-    LinkStrategy, QueueConfig,
+    LibraryRoute, LinkStrategy, QueueConfig,
 };
 use crate::db::Database;
 use crate::detection::{AudioStream, DetectionError, FfprobeProber, LanguageDetector, ProbeReport};
@@ -132,6 +132,7 @@ impl Rig {
                     api_key: "k1".to_owned(),
                     storage_path: self.primary_storage.clone(),
                     library_path: self.primary_library.clone(),
+                    library_routes: vec![],
                     link_strategy: LinkStrategy::Symlink,
                     propagate_delete: true,
                 },
@@ -143,6 +144,7 @@ impl Rig {
                     api_key: "k2".to_owned(),
                     storage_path: self.alt_storage.clone(),
                     library_path: self.alt_library.clone(),
+                    library_routes: vec![],
                     link_strategy: LinkStrategy::Symlink,
                     propagate_delete: true,
                 },
@@ -263,6 +265,7 @@ fn sonarr_download_event(series_path: &str, episode_path: &str) -> SonarrDownloa
             title: "Show".to_owned(),
             tvdb_id: 81189,
             path: Some(series_path.to_owned()),
+            ..Default::default()
         }),
         episodes: vec![SonarrEpisodeRef {
             id: 1,
@@ -1650,6 +1653,7 @@ fn sonarr_series_delete_event(deleted_files: bool, series_path_abs: &str) -> Son
             title: "Show".to_owned(),
             tvdb_id: 81189,
             path: Some(series_path_abs.to_owned()),
+            ..Default::default()
         }),
         deleted_files,
     }
@@ -1665,6 +1669,7 @@ fn sonarr_episode_file_delete_event(
             title: "Show".to_owned(),
             tvdb_id: 81189,
             path: Some(series_path_abs.to_owned()),
+            ..Default::default()
         }),
         episodes: vec![SonarrEpisodeRef {
             id: 1,
@@ -3122,4 +3127,236 @@ async fn alternate_movie_delete_keeps_a_link_into_foreign_storage() {
             .await
             .unwrap()
     );
+}
+
+// =====================================================================
+// MED-111 — tag-routed library roots
+// =====================================================================
+
+/// Give both instances a `kids` route; answers the two kids roots
+/// (primary, alternate).
+fn with_kids_routes(rig: &Rig, cfg: &mut Config) -> (PathBuf, PathBuf) {
+    let roots = (
+        rig.tmp.path().join("kids-fr-library"),
+        rig.tmp.path().join("kids-en-library"),
+    );
+    for (instance, root) in cfg.instances.iter_mut().zip([&roots.0, &roots.1]) {
+        instance.library_routes = vec![LibraryRoute {
+            tag: "kids".to_owned(),
+            library_path: root.clone(),
+        }];
+    }
+    roots
+}
+
+fn tagged(mut event: RadarrDownload, tags: &[&str]) -> RadarrDownload {
+    if let Some(movie) = event.movie.as_mut() {
+        movie.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+    }
+    event
+}
+
+#[tokio::test]
+async fn radarr_kids_title_links_only_under_the_kids_roots() {
+    let rig = Rig::new().await;
+    let folder = rig.primary_storage.join("Cars (2006)");
+    write_movie_file(&folder, "video").await;
+    let mut cfg = rig.config_radarr();
+    let (kids_fr, kids_en) = with_kids_routes(&rig, &mut cfg);
+    let primary = cfg.instances[0].clone();
+    let file_path = folder.join("movie.mkv");
+    let event = tagged(
+        radarr_download_event(folder.to_str().unwrap(), file_path.to_str().unwrap()),
+        &["Kids"],
+    );
+    let registry = Rig::registry(cfg, multi_audio_streams());
+
+    handle_radarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+
+    let rel = "Cars (2006)/movie.mkv";
+    assert_eq!(
+        fs::read_to_string(kids_fr.join(rel)).await.unwrap(),
+        "video"
+    );
+    assert_eq!(
+        fs::read_to_string(kids_en.join(rel)).await.unwrap(),
+        "video"
+    );
+    assert!(!fs::try_exists(rig.primary_library.join("Cars (2006)"))
+        .await
+        .unwrap());
+    assert!(!fs::try_exists(rig.alt_library.join("Cars (2006)"))
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn radarr_retagged_title_moves_out_of_the_default_root_and_leaves_others_alone() {
+    let rig = Rig::new().await;
+    let folder = rig.primary_storage.join("Cars (2006)");
+    write_movie_file(&folder, "video").await;
+    let other = rig.primary_storage.join("Heat (1995)");
+    write_movie_file(&other, "heat").await;
+    let mut cfg = rig.config_radarr();
+    let (kids_fr, _) = with_kids_routes(&rig, &mut cfg);
+    let primary = cfg.instances[0].clone();
+    let registry = Rig::registry(cfg, multi_audio_streams());
+
+    // Both linked untagged first, as before the kids tag existed.
+    for f in [&folder, &other] {
+        let file = f.join("movie.mkv");
+        let event = radarr_download_event(f.to_str().unwrap(), file.to_str().unwrap());
+        handle_radarr_download(&primary, &event, &registry)
+            .await
+            .unwrap();
+    }
+    assert!(fs::try_exists(rig.primary_library.join("Cars (2006)"))
+        .await
+        .unwrap());
+
+    // A plain re-import, not an upgrade: the prune alone must move it.
+    let file = folder.join("movie.mkv");
+    let event = tagged(
+        radarr_download_event(folder.to_str().unwrap(), file.to_str().unwrap()),
+        &["kids"],
+    );
+    handle_radarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+
+    assert!(fs::try_exists(kids_fr.join("Cars (2006)/movie.mkv"))
+        .await
+        .unwrap());
+    assert!(!fs::try_exists(rig.primary_library.join("Cars (2006)"))
+        .await
+        .unwrap());
+    assert!(!fs::try_exists(rig.alt_library.join("Cars (2006)"))
+        .await
+        .unwrap());
+    assert!(
+        fs::try_exists(rig.primary_library.join("Heat (1995)/movie.mkv"))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn radarr_delete_finds_a_link_under_a_route_whatever_the_event_tags() {
+    let rig = Rig::new().await;
+    let folder = rig.primary_storage.join("Cars (2006)");
+    write_movie_file(&folder, "video").await;
+    let mut cfg = rig.config_radarr();
+    let (kids_fr, kids_en) = with_kids_routes(&rig, &mut cfg);
+    let primary = cfg.instances[0].clone();
+    let file = folder.join("movie.mkv");
+    let event = tagged(
+        radarr_download_event(folder.to_str().unwrap(), file.to_str().unwrap()),
+        &["kids"],
+    );
+    let registry = Rig::registry(cfg, multi_audio_streams());
+    handle_radarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+    assert!(fs::try_exists(kids_en.join("Cars (2006)")).await.unwrap());
+
+    // The tag was removed before the delete: the event carries none.
+    mount_radarr_lookup_empty(&rig.alt_server, "k2").await;
+    handle_radarr_movie_delete(
+        &primary,
+        &radarr_movie_delete_event(true, folder.to_str().unwrap()),
+        &registry,
+    )
+    .await
+    .unwrap();
+
+    assert!(!fs::try_exists(kids_fr.join("Cars (2006)")).await.unwrap());
+    assert!(!fs::try_exists(kids_en.join("Cars (2006)")).await.unwrap());
+}
+
+#[tokio::test]
+async fn radarr_cross_add_carries_only_the_routed_tag() {
+    let rig = Rig::new().await;
+    mount_radarr_source_movie(&rig.primary_server, "k1", 1).await;
+    let folder = rig.primary_storage.join("Cars (2006)");
+    write_movie_file(&folder, "fr-video").await;
+    mount_radarr_lookup_empty(&rig.alt_server, "k2").await;
+    mount_radarr_quality_and_root(&rig.alt_server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/tag"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{ "id": 3, "label": "4k" }])))
+        .mount(&rig.alt_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v3/tag"))
+        .and(body_partial_json(json!({ "label": "kids" })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": 5, "label": "kids" })))
+        .expect(1)
+        .mount(&rig.alt_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v3/movie"))
+        .and(body_partial_json(json!({ "tmdbId": 42, "tags": [5] })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": 999, "title": "Test Movie", "year": 2024, "tmdbId": 42,
+            "qualityProfileId": 7, "hasFile": false
+        })))
+        .expect(1)
+        .mount(&rig.alt_server)
+        .await;
+
+    let mut cfg = rig.config_radarr();
+    with_kids_routes(&rig, &mut cfg);
+    let primary = cfg.instances[0].clone();
+    let file = folder.join("movie.mkv");
+    let event = tagged(
+        radarr_download_event(folder.to_str().unwrap(), file.to_str().unwrap()),
+        &["4k", "kids"],
+    );
+    let registry = Rig::registry(cfg, fr_only_streams());
+
+    handle_radarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sonarr_kids_episode_moves_from_the_default_root_alone() {
+    let rig = Rig::new().await;
+    let series_dir = rig.primary_storage.join("Bluey (2018)");
+    write_episode_file(&series_dir, "ep1").await;
+    let second = series_dir.join("Season 01/S01E02.mkv");
+    fs::write(&second, "ep2").await.unwrap();
+    let mut cfg = rig.config_sonarr();
+    let (kids_fr, _) = with_kids_routes(&rig, &mut cfg);
+    let primary = cfg.instances[0].clone();
+    let registry = Rig::registry(cfg, multi_audio_streams());
+
+    // Two episodes linked before the tag; then E01 is re-imported tagged.
+    let episode_path = series_dir.join("Season 01/S01E01.mkv");
+    let untagged =
+        sonarr_download_event(series_dir.to_str().unwrap(), episode_path.to_str().unwrap());
+    handle_sonarr_download(&primary, &untagged, &registry)
+        .await
+        .unwrap();
+    let mut e02 = sonarr_download_event(series_dir.to_str().unwrap(), second.to_str().unwrap());
+    e02.episodes[0].episode_number = 2;
+    e02.episode_file.as_mut().unwrap().relative_path = Some("Season 01/S01E02.mkv".to_owned());
+    handle_sonarr_download(&primary, &e02, &registry)
+        .await
+        .unwrap();
+
+    let mut event = untagged.clone();
+    event.series.as_mut().unwrap().tags = vec!["kids".to_owned()];
+    handle_sonarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+
+    let e01 = "Bluey (2018)/Season 01/S01E01.mkv";
+    let e02 = "Bluey (2018)/Season 01/S01E02.mkv";
+    assert!(fs::try_exists(kids_fr.join(e01)).await.unwrap());
+    assert!(!fs::try_exists(rig.primary_library.join(e01)).await.unwrap());
+    // The sweep moves the rest; one import moves only its own episode.
+    assert!(fs::try_exists(rig.primary_library.join(e02)).await.unwrap());
 }

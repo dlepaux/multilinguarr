@@ -34,6 +34,7 @@ fn instance(name: &str, kind: InstanceKind) -> InstanceConfig {
         api_key: "k".to_owned(),
         storage_path: "/tmp/storage".into(),
         library_path: "/tmp/library".into(),
+        library_routes: vec![],
         link_strategy: LinkStrategy::Symlink,
         propagate_delete: true,
     }

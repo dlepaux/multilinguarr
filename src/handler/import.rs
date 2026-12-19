@@ -176,12 +176,16 @@ pub async fn handle_radarr_download<P: FfprobeProber>(
             unlink_radarr_targets(registry, instance, &detection, folder_name).await?;
         }
 
+        let movie = MovieLink {
+            source: &source_path,
+            folder_name,
+            tags: &movie_ref.tags,
+        };
         if registry.is_primary(instance) {
-            link_radarr_primary(registry, instance, &detection, &source_path, folder_name).await?;
+            link_radarr_primary(registry, instance, &detection, &movie).await?;
             propagate_add_movie(registry, instance, movie_ref, &detection.languages).await?;
         } else {
-            link_radarr_alternate(registry, instance, &detection, &source_path, folder_name)
-                .await?;
+            link_radarr_alternate(registry, instance, &detection, &movie).await?;
         }
 
         registry.jellyfin.refresh().await;
@@ -191,18 +195,25 @@ pub async fn handle_radarr_download<P: FfprobeProber>(
     .await
 }
 
+/// One movie folder to link: the storage folder it comes from, its name
+/// in the library, and the arr tag labels that pick its library root.
+struct MovieLink<'a> {
+    source: &'a Path,
+    folder_name: &'a str,
+    tags: &'a [String],
+}
+
 async fn link_radarr_primary<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     primary: &InstanceConfig,
     detection: &DetectionResult,
-    source_path: &Path,
-    folder_name: &str,
+    movie: &MovieLink<'_>,
 ) -> Result<(), HandlerError> {
     let mut failures = Vec::new();
     for target in primary_link_targets(registry, primary, detection, InstanceKind::Radarr) {
         let linked = async {
             let mgr = registry.link_manager(&target.name)?;
-            link_movie_with_log(mgr, source_path, folder_name, &target.name).await
+            link_movie_with_log(mgr, movie, &target.name).await
         }
         .await;
         if let Err(e) = linked {
@@ -259,8 +270,7 @@ async fn link_radarr_alternate<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     alternate: &InstanceConfig,
     detection: &DetectionResult,
-    source_path: &Path,
-    folder_name: &str,
+    movie: &MovieLink<'_>,
 ) -> Result<(), HandlerError> {
     if !detection.languages.contains(&alternate.language) {
         warn!(
@@ -287,16 +297,20 @@ async fn link_radarr_alternate<P: FfprobeProber>(
         return Ok(());
     }
     let mgr = registry.link_manager(&alternate.name)?;
-    link_movie_with_log(mgr, source_path, folder_name, &alternate.name).await
+    link_movie_with_log(mgr, movie, &alternate.name).await
 }
 
+/// Link the movie under the root its tags route to, then remove it from
+/// the instance's other roots: a routed title lives in one library, and
+/// a retagged one moves. The removal waits for the new link, so a
+/// hardlink mirror never loses its last link.
 async fn link_movie_with_log(
     mgr: &LinkManager,
-    source: &Path,
-    folder_name: &str,
+    movie: &MovieLink<'_>,
     target_name: &str,
 ) -> Result<(), HandlerError> {
-    let action = mgr.link_movie_from(source, folder_name).await?;
+    let mgr = mgr.for_tags(movie.tags);
+    let action = mgr.link_movie_from(movie.source, movie.folder_name).await?;
     if action == crate::link::LinkAction::Created {
         metrics::counter!(crate::observability::names::LINKS_CREATED,
             "instance" => target_name.to_owned(),
@@ -304,7 +318,10 @@ async fn link_movie_with_log(
         )
         .increment(1);
     }
-    info!(target = %target_name, ?action, "movie linked");
+    for other in mgr.other_roots() {
+        other.unlink_movie(movie.folder_name).await?;
+    }
+    info!(target = %target_name, root = %mgr.library_root().display(), ?action, "movie linked");
     Ok(())
 }
 
@@ -321,8 +338,9 @@ async fn unlink_radarr_targets<P: FfprobeProber>(
         vec![instance]
     };
     for target in targets {
-        let mgr = registry.link_manager(&target.name)?;
-        mgr.unlink_movie(folder_name).await?;
+        for mgr in registry.link_manager(&target.name)?.every_root() {
+            mgr.unlink_movie(folder_name).await?;
+        }
         info!(target = %target.name, "upgraded — old link removed");
     }
     Ok(())
@@ -478,21 +496,12 @@ async fn dispatch_sonarr_link<P: FfprobeProber>(
     let SonarrImport {
         series_ref,
         detection,
-        source_path,
-        relative_path,
         episode,
+        ..
     } = *import;
 
     if registry.is_primary(instance) {
-        link_sonarr_primary(
-            registry,
-            instance,
-            detection,
-            source_path,
-            relative_path,
-            episode,
-        )
-        .await?;
+        link_sonarr_primary(registry, instance, detection, import).await?;
         propagate_add_series(
             registry,
             instance,
@@ -502,15 +511,7 @@ async fn dispatch_sonarr_link<P: FfprobeProber>(
         )
         .await?;
     } else {
-        link_sonarr_alternate(
-            registry,
-            instance,
-            detection,
-            source_path,
-            relative_path,
-            episode,
-        )
-        .await?;
+        link_sonarr_alternate(registry, instance, detection, import).await?;
     }
     Ok(())
 }
@@ -519,21 +520,11 @@ async fn link_sonarr_primary<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     primary: &InstanceConfig,
     detection: &DetectionResult,
-    source_path: &Path,
-    relative_path: &Path,
-    episode: Option<(u32, u32)>,
+    import: &SonarrImport<'_>,
 ) -> Result<(), HandlerError> {
     let mut failures = Vec::new();
     for target in primary_link_targets(registry, primary, detection, InstanceKind::Sonarr) {
-        let linked = link_episode_deduped(
-            registry,
-            primary,
-            target,
-            source_path,
-            relative_path,
-            episode,
-        )
-        .await;
+        let linked = link_episode_deduped(registry, primary, target, import).await;
         if let Err(e) = linked {
             warn!(target = %target.name, error = %e, "link failed — still linking the other libraries");
             failures.push(e);
@@ -560,11 +551,21 @@ async fn link_episode_deduped<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     source_instance: &InstanceConfig,
     target: &InstanceConfig,
-    source_path: &Path,
-    relative_path: &Path,
-    episode: Option<(u32, u32)>,
+    import: &SonarrImport<'_>,
 ) -> Result<(), HandlerError> {
-    let mgr = registry.link_manager(&target.name)?;
+    let SonarrImport {
+        series_ref,
+        source_path,
+        relative_path,
+        episode,
+        ..
+    } = *import;
+    // Dedup looks only under the routed root: that is the library the
+    // episode is going to.
+    let mgr = registry
+        .link_manager(&target.name)?
+        .for_tags(&series_ref.tags);
+    let mgr = &mgr;
 
     if let Some((season, number)) = episode {
         if let Some(existing) = mgr
@@ -626,9 +627,7 @@ async fn link_sonarr_alternate<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     alternate: &InstanceConfig,
     detection: &DetectionResult,
-    source_path: &Path,
-    relative_path: &Path,
-    episode: Option<(u32, u32)>,
+    import: &SonarrImport<'_>,
 ) -> Result<(), HandlerError> {
     if !detection.languages.contains(&alternate.language) {
         warn!(
@@ -654,15 +653,7 @@ async fn link_sonarr_alternate<P: FfprobeProber>(
         .increment(1);
         return Ok(());
     }
-    link_episode_deduped(
-        registry,
-        alternate,
-        alternate,
-        source_path,
-        relative_path,
-        episode,
-    )
-    .await
+    link_episode_deduped(registry, alternate, alternate, import).await
 }
 
 async fn link_episode_with_log(
@@ -679,7 +670,12 @@ async fn link_episode_with_log(
         )
         .increment(1);
     }
-    info!(target = %target_name, ?action, "episode linked");
+    // Only this episode leaves the other roots: the rest of a retagged
+    // series moves at its own import or at the next regenerate sweep.
+    for other in mgr.other_roots() {
+        other.unlink_episode(relative).await?;
+    }
+    info!(target = %target_name, root = %mgr.library_root().display(), ?action, "episode linked");
     Ok(())
 }
 
@@ -696,8 +692,9 @@ async fn unlink_sonarr_targets<P: FfprobeProber>(
         vec![instance]
     };
     for target in targets {
-        let mgr = registry.link_manager(&target.name)?;
-        mgr.unlink_episode(relative_path).await?;
+        for mgr in registry.link_manager(&target.name)?.every_root() {
+            mgr.unlink_episode(relative_path).await?;
+        }
         info!(target = %target.name, "upgraded — old episode link removed");
     }
     Ok(())

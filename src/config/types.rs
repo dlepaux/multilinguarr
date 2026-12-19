@@ -86,18 +86,11 @@ pub struct LibraryRoute {
 }
 
 impl InstanceConfig {
-    /// The library root a title with these arr tag labels belongs in: the
-    /// first route whose tag it carries, else the default `library_path`.
-    /// Routes are ordered, so a title carrying two routed tags lands in the
-    /// first one configured.
+    /// The library root a title with these arr tag labels belongs in.
+    /// See [`route_root`].
     #[must_use]
     pub fn library_root_for(&self, tags: &[String]) -> &Path {
-        self.library_routes
-            .iter()
-            .find(|route| tags.iter().any(|t| t.eq_ignore_ascii_case(&route.tag)))
-            .map_or(self.library_path.as_path(), |route| {
-                route.library_path.as_path()
-            })
+        route_root(&self.library_path, &self.library_routes, tags)
     }
 
     /// Every library root of this instance, the default one first.
@@ -105,6 +98,17 @@ impl InstanceConfig {
         std::iter::once(self.library_path.as_path())
             .chain(self.library_routes.iter().map(|r| r.library_path.as_path()))
     }
+}
+
+/// The first route whose tag the title carries, else `default`. Routes
+/// are ordered, so a title carrying two routed tags lands in the first
+/// one configured.
+#[must_use]
+pub fn route_root<'a>(default: &'a Path, routes: &'a [LibraryRoute], tags: &[String]) -> &'a Path {
+    routes
+        .iter()
+        .find(|route| tags.iter().any(|t| t.eq_ignore_ascii_case(&route.tag)))
+        .map_or(default, |route| route.library_path.as_path())
 }
 
 #[derive(Debug, Clone)]

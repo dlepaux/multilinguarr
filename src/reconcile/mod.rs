@@ -4,7 +4,7 @@
 //! - `dry_run = false`: create/update symlinks/hardlinks
 //! - `dry_run = true`: log what would be done, return manifest
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -71,12 +71,36 @@ pub struct RegenerateAction {
     pub is_multi_audio: bool,
 }
 
+/// The arr tag labels of each title, by instance and by the title's
+/// folder name in that instance's storage. The walk routes a file by the
+/// tags of the instance that owns it, as the import handler does.
+#[derive(Debug, Default)]
+pub struct TitleTags {
+    by_folder: HashMap<(String, String), Vec<String>>,
+}
+
+impl TitleTags {
+    pub fn insert(&mut self, instance: &str, folder: &str, labels: Vec<String>) {
+        self.by_folder
+            .insert((instance.to_owned(), folder.to_owned()), labels);
+    }
+
+    /// No tags for a title the arr does not know: it takes the default root.
+    #[must_use]
+    pub fn get(&self, instance: &str, folder: &str) -> &[String] {
+        self.by_folder
+            .get(&(instance.to_owned(), folder.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
 /// Shared context threaded through the regeneration walk to keep
 /// function signatures under clippy's argument limit.
 struct WalkCtx<'a, P: FfprobeProber> {
     all_instances: &'a [InstanceConfig],
     detector: &'a LanguageDetector<P>,
     link_managers: &'a [(String, LinkManager)],
+    tags: &'a TitleTags,
     primary_language: &'a str,
     dry_run: bool,
 }
@@ -89,6 +113,7 @@ pub async fn regenerate_all<P: FfprobeProber>(
     instances: &[InstanceConfig],
     detector: &LanguageDetector<P>,
     link_managers: &[(String, LinkManager)],
+    tags: &TitleTags,
     primary_language: &str,
     dry_run: bool,
 ) -> RegenerateResult {
@@ -106,6 +131,7 @@ pub async fn regenerate_all<P: FfprobeProber>(
         all_instances: instances,
         detector,
         link_managers,
+        tags,
         primary_language,
         dry_run,
     };
@@ -229,6 +255,7 @@ async fn regenerate_movies<P: FfprobeProber>(
             display_name: &folder_name,
             relative_episode: None,
             source_instance: instance,
+            tags: ctx.tags.get(&instance.name, &folder_name),
         };
         apply_links(&targets, ctx, &spec, result).await;
     }
@@ -381,6 +408,7 @@ async fn walk_season_files<P: FfprobeProber>(
             display_name: &lossy,
             relative_episode: Some(&relative),
             source_instance: instance,
+            tags: ctx.tags.get(&instance.name, series_name),
         };
         apply_links(&targets, ctx, &spec, result).await;
     }
@@ -430,6 +458,8 @@ struct LinkSpec<'a> {
     /// (directory-level link via `display_name`).
     relative_episode: Option<&'a Path>,
     source_instance: &'a InstanceConfig,
+    /// The owning instance's tag labels for the title: they pick the root.
+    tags: &'a [String],
 }
 
 /// Apply link operations (or record dry-run actions) for each target instance.
@@ -450,19 +480,19 @@ async fn apply_links<P: FfprobeProber>(
         let Some((_, mgr)) = ctx.link_managers.iter().find(|(n, _)| n == &target.name) else {
             continue;
         };
+        let mgr = &mgr.for_tags(spec.tags);
 
         let action = RegenerateAction {
             instance: target.name.clone(),
             source: spec.source_path.display().to_string(),
-            target: if let Some(rel) = spec.relative_episode {
-                target.library_path.join(rel).display().to_string()
-            } else {
-                target
-                    .library_path
-                    .join(spec.display_name)
-                    .display()
-                    .to_string()
-            },
+            target: mgr
+                .library_root()
+                .join(
+                    spec.relative_episode
+                        .unwrap_or(Path::new(spec.display_name)),
+                )
+                .display()
+                .to_string(),
             kind: kind_label.to_owned(),
             languages: languages.clone(),
             is_multi_audio: spec.detection.is_multi_audio,
@@ -529,6 +559,11 @@ async fn apply_links<P: FfprobeProber>(
 
         match link_result {
             Ok(_) => {
+                if let Err(e) = unlink_from_other_roots(mgr, spec).await {
+                    result
+                        .errors
+                        .push(format!("{}/{}: {e}", target.name, spec.display_name));
+                }
                 result.actions.push(action);
                 result.linked += 1;
             }
@@ -540,6 +575,23 @@ async fn apply_links<P: FfprobeProber>(
             }
         }
     }
+}
+
+/// Remove a just-linked title from its library's other roots, so a
+/// routed title lives in one library and a retagged one moves. Runs
+/// after the new link exists: a hardlink mirror never loses its last
+/// link.
+async fn unlink_from_other_roots(
+    mgr: &LinkManager,
+    spec: &LinkSpec<'_>,
+) -> Result<(), crate::link::LinkError> {
+    for other in mgr.other_roots() {
+        match spec.relative_episode {
+            Some(rel) => other.unlink_episode(rel).await?,
+            None => other.unlink_movie(spec.display_name).await?,
+        }
+    }
+    Ok(())
 }
 
 /// Outcome of the per-library episode de-duplication check.
@@ -785,6 +837,7 @@ mod tests {
             api_key: "k".to_owned(),
             storage_path: storage.to_path_buf(),
             library_path: library.to_path_buf(),
+            library_routes: vec![],
             link_strategy: LinkStrategy::Symlink,
             propagate_delete: true,
         }
@@ -813,6 +866,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             true, // dry_run
         )
@@ -853,6 +907,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             false, // live
         )
@@ -902,6 +957,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             false,
         )
@@ -978,7 +1034,15 @@ mod tests {
             (inst_en.name.clone(), mgr_en),
         ];
 
-        let result = regenerate_all(&instances, &detector, &managers, "fr", false).await;
+        let result = regenerate_all(
+            &instances,
+            &detector,
+            &managers,
+            &TitleTags::default(),
+            "fr",
+            false,
+        )
+        .await;
         assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
         (tmp, library_en, library_fr, result)
     }
@@ -1057,7 +1121,15 @@ mod tests {
             let detector =
                 LanguageDetector::new(en_fr_config(), StubFfprobe(multi_audio_streams()));
 
-            let result = regenerate_all(&instances, &detector, &managers, "fr", false).await;
+            let result = regenerate_all(
+                &instances,
+                &detector,
+                &managers,
+                &TitleTags::default(),
+                "fr",
+                false,
+            )
+            .await;
 
             assert!(
                 result.errors.is_empty(),
@@ -1118,7 +1190,15 @@ mod tests {
             (inst_en.name.clone(), mgr_en),
         ];
 
-        let result = regenerate_all(&instances, &detector, &managers, "fr", false).await;
+        let result = regenerate_all(
+            &instances,
+            &detector,
+            &managers,
+            &TitleTags::default(),
+            "fr",
+            false,
+        )
+        .await;
 
         assert_eq!(result.scanned, 1);
         assert_eq!(result.linked, 2);
@@ -1154,6 +1234,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             false,
         )
@@ -1208,6 +1289,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             true,
         )
@@ -1263,6 +1345,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             true,
         )
@@ -1298,6 +1381,7 @@ mod tests {
             std::slice::from_ref(&inst),
             &detector,
             &[(inst.name.clone(), mgr)],
+            &TitleTags::default(),
             "fr",
             true,
         )
@@ -1404,5 +1488,56 @@ mod tests {
 
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].name, "radarr-fr");
+    }
+
+    #[tokio::test]
+    async fn regenerate_moves_a_tagged_title_to_its_route_and_keeps_the_rest() {
+        let tmp = TempDir::new().unwrap();
+        let storage = tmp.path().join("storage-fr");
+        let library = tmp.path().join("library-fr");
+        let kids = tmp.path().join("kids-fr");
+        fs::create_dir_all(&library).await.unwrap();
+        for name in ["Cars (2006)", "Heat (1995)"] {
+            let dir = storage.join(name);
+            fs::create_dir_all(&dir).await.unwrap();
+            fs::write(dir.join("movie.mkv"), name).await.unwrap();
+            // Linked under the default root, as before the route existed.
+            tokio::fs::symlink(&dir, library.join(name)).await.unwrap();
+        }
+
+        let mut inst = make_instance("radarr-fr", InstanceKind::Radarr, "fr", &storage, &library);
+        inst.library_routes = vec![crate::config::LibraryRoute {
+            tag: "kids".to_owned(),
+            library_path: kids.clone(),
+        }];
+        let mgr = LinkManager::from_instance(&inst);
+        let detector = LanguageDetector::new(en_fr_config(), StubFfprobe(fr_only_streams()));
+        let mut tags = TitleTags::default();
+        tags.insert("radarr-fr", "Cars (2006)", vec!["kids".to_owned()]);
+
+        let result = regenerate_all(
+            std::slice::from_ref(&inst),
+            &detector,
+            &[(inst.name.clone(), mgr)],
+            &tags,
+            "fr",
+            false,
+        )
+        .await;
+
+        assert_eq!(result.errors, Vec::<String>::new());
+        assert!(fs::try_exists(kids.join("Cars (2006)/movie.mkv"))
+            .await
+            .unwrap());
+        assert!(!fs::try_exists(library.join("Cars (2006)")).await.unwrap());
+        assert!(fs::try_exists(library.join("Heat (1995)/movie.mkv"))
+            .await
+            .unwrap());
+        let cars = result
+            .actions
+            .iter()
+            .find(|a| a.source.ends_with("Cars (2006)"))
+            .unwrap();
+        assert!(cars.target.starts_with(kids.to_str().unwrap()));
     }
 }

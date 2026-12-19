@@ -100,6 +100,23 @@ curl -X POST "$API/api/v1/instances" \
 
 When `propagate_delete` is `true` (default), deletes on this instance are propagated to other instances of the same type.
 
+### Library routes (optional)
+
+An instance can send the titles that carry an arr tag to a library of their own, for example a kids library. Each route names a tag and a library root:
+
+```json
+"library_routes": [
+  { "tag": "kids", "library_path": "/srv/media/library/kids/movies/fr" }
+]
+```
+
+- A title carrying a routed tag is linked under that route's root only, never under `library_path`. When it carries several routed tags, the first route listed wins.
+- Tags are matched case-insensitively and stored lowercase, as the arrs store them.
+- A route's root must be absolute and must not sit inside, or contain, the storage path, the default library path or another route's root.
+- Give every instance of a type the same tags, each with its own root (`kids/movies/fr`, `kids/movies/en`, …). A file is routed by the tags of the instance that owns it, so a title tagged on one instance only ends up split across libraries.
+- When a cross-instance add creates the title on a sibling, it carries the source title's routed tags, creating them on the sibling if needed. Other tags stay behind, because arr tags also select indexers, download clients and release profiles.
+- Tagging or untagging a title moves it at its next import: a whole movie, or a series one episode at a time. To move titles already on disk, run [regeneration](how-it-works.md#regeneration).
+
 ### 4. Complete setup
 
 ```bash

@@ -60,9 +60,15 @@ fn validate_routes(
             )));
         }
         let path = PathBuf::from(&route.library_path);
-        if !path.is_absolute() {
+        // `..` would defeat the overlap check below, which compares paths
+        // component by component without resolving them.
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(ApiError::BadRequest(format!(
-                "library route '{tag}': library_path must be absolute"
+                "library route '{tag}': library_path must be absolute, without '..'"
             )));
         }
         // A root inside another would show one library's titles in the other.

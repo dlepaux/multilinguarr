@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::common::{AddOutcome, CustomFormat, Language, MediaQuality, QualityProfile, RootFolder};
+use super::common::{
+    resolve_tag_ids, AddOutcome, CustomFormat, Language, MediaQuality, QualityProfile, RootFolder,
+    Tag, PATH_TAG,
+};
 use super::error::ArrError;
 use super::http::HttpCore;
 
@@ -46,6 +49,9 @@ pub struct RadarrMovie {
     /// The title's original language, in this Radarr's language ids.
     #[serde(default)]
     pub original_language: Option<Language>,
+    /// Tag ids; [`RadarrClient::tags`] maps them to labels.
+    #[serde(default)]
+    pub tags: Vec<u32>,
 }
 
 /// Payload for `POST /api/v3/movie`.
@@ -58,6 +64,8 @@ pub struct AddMovieRequest {
     pub quality_profile_id: u32,
     pub root_folder_path: String,
     pub monitored: bool,
+    /// Tag ids on this Radarr.
+    pub tags: Vec<u32>,
     pub add_options: AddMovieOptions,
 }
 
@@ -166,5 +174,23 @@ impl RadarrClient {
     /// Returns `ArrError` on network, HTTP, or deserialization failure.
     pub async fn root_folders(&self) -> Result<Vec<RootFolder>, ArrError> {
         self.http.get_json(PATH_ROOT_FOLDER).await
+    }
+
+    /// Every tag on this instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ArrError` on network, HTTP, or deserialization failure.
+    pub async fn tags(&self) -> Result<Vec<Tag>, ArrError> {
+        self.http.get_json(PATH_TAG).await
+    }
+
+    /// The ids of these tag labels, creating any this instance lacks.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ArrError` on network, HTTP, or deserialization failure.
+    pub async fn resolve_tag_ids(&self, labels: &[String]) -> Result<Vec<u32>, ArrError> {
+        resolve_tag_ids(&self.http, labels).await
     }
 }

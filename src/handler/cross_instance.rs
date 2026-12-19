@@ -50,6 +50,23 @@ fn record_add_outcome(source: &str, target: &str, outcome: &'static str) {
 
 /// True when the title's original language is `instance`'s own. An unknown
 /// original language (a record without one) keeps the cross-add.
+/// The source title's tags that name one of `target`'s library routes:
+/// the sibling copy needs them to land in the same kind of library.
+/// Other tags stay behind, because an arr tag also picks indexers,
+/// download clients and release profiles on the instance carrying it.
+fn routed_tags(target: &InstanceConfig, source_tags: &[String]) -> Vec<String> {
+    source_tags
+        .iter()
+        .filter(|t| {
+            target
+                .library_routes
+                .iter()
+                .any(|r| r.tag.eq_ignore_ascii_case(t))
+        })
+        .cloned()
+        .collect()
+}
+
 fn is_own_language_original<P: FfprobeProber>(
     registry: &HandlerRegistry<P>,
     instance: &InstanceConfig,
@@ -163,6 +180,9 @@ pub async fn propagate_add_movie<P: FfprobeProber>(
             continue;
         };
 
+        let tags = target_radarr
+            .resolve_tag_ids(&routed_tags(target, &movie_ref.tags))
+            .await?;
         let req = AddMovieRequest {
             title: movie_ref.title.clone(),
             year: movie_ref.year,
@@ -170,6 +190,7 @@ pub async fn propagate_add_movie<P: FfprobeProber>(
             quality_profile_id: profile.id,
             root_folder_path: folder.path.clone(),
             monitored: true,
+            tags,
             add_options: AddMovieOptions {
                 search_for_movie: true,
             },
@@ -374,6 +395,9 @@ async fn add_series_to_target(
         return Ok(());
     };
 
+    let tags = target_sonarr
+        .resolve_tag_ids(&routed_tags(target, &series_ref.tags))
+        .await?;
     let req = AddSeriesRequest {
         title: series_ref.title.clone(),
         year: None,
@@ -383,6 +407,7 @@ async fn add_series_to_target(
         season_folder: true,
         monitored: true,
         seasons: with_imported_season_monitored(seasons, season),
+        tags,
         add_options: AddSeriesOptions {
             search_for_missing_episodes: true,
         },

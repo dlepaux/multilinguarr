@@ -42,6 +42,7 @@ impl Sandbox {
             api_key: "k".to_owned(),
             storage_path: self.storage.clone(),
             library_path: self.library.clone(),
+            library_routes: vec![],
             link_strategy: strategy,
             propagate_delete: true,
         })
@@ -305,6 +306,7 @@ async fn symlink_movie_from_foreign_storage_links_into_this_library() {
         api_key: "k".to_owned(),
         storage_path: alt_storage.clone(),
         library_path: alt_library.clone(),
+        library_routes: vec![],
         link_strategy: LinkStrategy::Symlink,
         propagate_delete: true,
     });
@@ -345,6 +347,7 @@ async fn hardlink_episode_from_foreign_storage_inodes_match() {
         api_key: "k".to_owned(),
         storage_path: alt_storage.clone(),
         library_path: alt_library.clone(),
+        library_routes: vec![],
         link_strategy: LinkStrategy::Hardlink,
         propagate_delete: true,
     });
@@ -459,6 +462,7 @@ async fn resolves_into_returns_true_when_symlink_points_under_foreign_root() {
         api_key: "k".to_owned(),
         storage_path: alt_storage,
         library_path: alt_library,
+        library_routes: vec![],
         link_strategy: LinkStrategy::Symlink,
         propagate_delete: true,
     });
@@ -705,6 +709,7 @@ mod dedup_policy {
             api_key: "k".to_owned(),
             storage_path: PathBuf::from("/storage").join(name),
             library_path: PathBuf::from("/library").join(language),
+            library_routes: vec![],
             link_strategy: LinkStrategy::Symlink,
             propagate_delete: true,
         }
@@ -899,4 +904,85 @@ async fn unlink_folder_keeping_does_not_keep_an_absolute_link_that_climbs_out() 
 
     assert_eq!(kept, 0);
     assert!(!fs::try_exists(sandbox.library.join("Movie")).await.unwrap());
+}
+
+// ---------------------------------------------------------------------
+// Tag routes — a routed title lives under its route's root only.
+// ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod routes {
+    use super::super::LinkManager;
+    use crate::config::{InstanceConfig, InstanceKind, LibraryRoute, LinkStrategy};
+    use std::path::{Path, PathBuf};
+
+    fn manager() -> LinkManager {
+        LinkManager::from_instance(&InstanceConfig {
+            name: "radarr-fr".to_owned(),
+            kind: InstanceKind::Radarr,
+            language: "fr".to_owned(),
+            url: "http://localhost".to_owned(),
+            api_key: "k".to_owned(),
+            storage_path: PathBuf::from("/storage/fr"),
+            library_path: PathBuf::from("/library/movies/fr"),
+            library_routes: vec![
+                LibraryRoute {
+                    tag: "kids".to_owned(),
+                    library_path: PathBuf::from("/library/kids/movies/fr"),
+                },
+                LibraryRoute {
+                    tag: "anime".to_owned(),
+                    library_path: PathBuf::from("/library/anime/fr"),
+                },
+            ],
+            link_strategy: LinkStrategy::Symlink,
+            propagate_delete: true,
+        })
+    }
+
+    fn tags(labels: &[&str]) -> Vec<String> {
+        labels.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    fn roots(managers: &[LinkManager]) -> Vec<&Path> {
+        managers.iter().map(LinkManager::library_root).collect()
+    }
+
+    #[test]
+    fn untagged_title_takes_the_default_root() {
+        let mgr = manager().for_tags(&tags(&["4k"]));
+        assert_eq!(mgr.library_root(), Path::new("/library/movies/fr"));
+    }
+
+    #[test]
+    fn tag_matches_case_insensitively() {
+        let mgr = manager().for_tags(&tags(&["Kids"]));
+        assert_eq!(mgr.library_root(), Path::new("/library/kids/movies/fr"));
+    }
+
+    #[test]
+    fn first_configured_route_wins_over_tag_order() {
+        let mgr = manager().for_tags(&tags(&["anime", "kids"]));
+        assert_eq!(mgr.library_root(), Path::new("/library/kids/movies/fr"));
+    }
+
+    #[test]
+    fn every_root_lists_the_default_first_and_other_roots_skip_the_current() {
+        let mgr = manager().for_tags(&tags(&["kids"]));
+        assert_eq!(
+            roots(&mgr.every_root()),
+            [
+                Path::new("/library/movies/fr"),
+                Path::new("/library/kids/movies/fr"),
+                Path::new("/library/anime/fr"),
+            ]
+        );
+        assert_eq!(
+            roots(&mgr.other_roots()),
+            [
+                Path::new("/library/movies/fr"),
+                Path::new("/library/anime/fr")
+            ]
+        );
+    }
 }

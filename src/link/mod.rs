@@ -21,7 +21,7 @@ use tokio::fs;
 
 pub use error::LinkError;
 
-use crate::config::{InstanceConfig, InstanceKind, LinkStrategy};
+use crate::config::{route_root, InstanceConfig, InstanceKind, LibraryRoute, LinkStrategy};
 
 /// Outcome of a link operation. `Created` means the library now has a
 /// link it did not have before; `AlreadyPresent` means an equivalent
@@ -32,13 +32,17 @@ pub enum LinkAction {
     AlreadyPresent,
 }
 
-/// Per-instance link manager.
+/// Per-instance link manager. It links into one library root at a
+/// time: the instance's default root, unless [`Self::for_tags`] pointed
+/// it at a tag-routed one.
 #[derive(Debug, Clone)]
 pub struct LinkManager {
     instance_name: String,
     instance_kind: InstanceKind,
     storage_root: PathBuf,
     library_root: PathBuf,
+    default_root: PathBuf,
+    routes: Vec<LibraryRoute>,
     strategy: LinkStrategy,
 }
 
@@ -51,8 +55,50 @@ impl LinkManager {
             instance_kind: instance.kind,
             storage_root: instance.storage_path.clone(),
             library_root: instance.library_path.clone(),
+            default_root: instance.library_path.clone(),
+            routes: instance.library_routes.clone(),
             strategy: instance.link_strategy,
         }
+    }
+
+    /// This manager pointed at the root a title with these arr tag
+    /// labels belongs in.
+    #[must_use]
+    pub fn for_tags(&self, tags: &[String]) -> Self {
+        self.at_root(route_root(&self.default_root, &self.routes, tags))
+    }
+
+    /// One manager per configured library root, the default one first.
+    /// A delete or an upgrade walks them all, so it still finds a link
+    /// left under an old root by a title whose tags changed.
+    #[must_use]
+    pub fn every_root(&self) -> Vec<Self> {
+        std::iter::once(self.default_root.as_path())
+            .chain(self.routes.iter().map(|r| r.library_path.as_path()))
+            .map(|root| self.at_root(root))
+            .collect()
+    }
+
+    /// Every configured root but the one this manager links into: where
+    /// a routed title must not appear, since it belongs to one library.
+    #[must_use]
+    pub fn other_roots(&self) -> Vec<Self> {
+        self.every_root()
+            .into_iter()
+            .filter(|m| m.library_root != self.library_root)
+            .collect()
+    }
+
+    fn at_root(&self, root: &Path) -> Self {
+        Self {
+            library_root: root.to_path_buf(),
+            ..self.clone()
+        }
+    }
+
+    #[must_use]
+    pub fn library_root(&self) -> &Path {
+        &self.library_root
     }
 
     #[must_use]
