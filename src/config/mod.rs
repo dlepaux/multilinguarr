@@ -13,6 +13,6 @@ pub use bootstrap::Bootstrap;
 pub use error::ConfigError;
 pub use repo::ConfigRepo;
 pub use types::{
-    route_root, Config, InstanceConfig, InstanceKind, JellyfinConfig, LanguageDefinition,
-    LanguagesConfig, LibraryRoute, LinkStrategy, QueueConfig,
+    add_blocking_route, route_root, Config, InstanceConfig, InstanceKind, JellyfinConfig,
+    LanguageDefinition, LanguagesConfig, LibraryRoute, LinkStrategy, QueueConfig,
 };

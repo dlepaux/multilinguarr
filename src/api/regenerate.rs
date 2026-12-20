@@ -183,6 +183,7 @@ mod tests {
                 vec![crate::config::LibraryRoute {
                     tag: "kids".to_owned(),
                     library_path: "/kids".into(),
+                    propagate_add: true,
                 }]
             } else {
                 vec![]

@@ -929,10 +929,12 @@ mod routes {
                 LibraryRoute {
                     tag: "kids".to_owned(),
                     library_path: PathBuf::from("/library/kids/movies/fr"),
+                    propagate_add: true,
                 },
                 LibraryRoute {
                     tag: "anime".to_owned(),
                     library_path: PathBuf::from("/library/anime/fr"),
+                    propagate_add: true,
                 },
             ],
             link_strategy: LinkStrategy::Symlink,
@@ -1035,6 +1037,7 @@ mod prune {
                 library_routes: vec![LibraryRoute {
                     tag: "kids".to_owned(),
                     library_path: self.kids_root.clone(),
+                    propagate_add: true,
                 }],
                 link_strategy: strategy,
                 propagate_delete: true,

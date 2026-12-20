@@ -19,7 +19,7 @@ use crate::client::{
     AddMovieOptions, AddMovieRequest, AddOutcome, AddSeriesOptions, AddSeriesRequest, ArrClient,
     Language, SeasonInfo,
 };
-use crate::config::{InstanceConfig, InstanceKind};
+use crate::config::{add_blocking_route, InstanceConfig, InstanceKind};
 use crate::detection::FfprobeProber;
 use crate::observability::names::CROSS_INSTANCE_ADD;
 use crate::webhook::{RadarrMovieRef, SonarrSeriesRef};
@@ -29,6 +29,8 @@ use crate::webhook::{RadarrMovieRef, SonarrSeriesRef};
 const OUTCOME_CREATED: &str = "created";
 const OUTCOME_ALREADY_EXISTED: &str = "already_existed";
 const OUTCOME_SKIPPED_ORIGINAL: &str = "skipped_original_language";
+// The title carries the tag of a source route with `propagate_add = false`.
+const OUTCOME_SKIPPED_ROUTE: &str = "skipped_route";
 const OUTCOME_ERROR: &str = "error";
 // The series was already there (MED-83): the imported season was monitored
 // and searched, searched only (monitored, no file yet), or not listed yet, so
@@ -104,6 +106,30 @@ fn skip_own_language_original(source: &InstanceConfig, targets: &[&InstanceConfi
     }
 }
 
+/// True, after logging and counting the skip, when the title carries the tag
+/// of a source route that keeps its titles in the source's language only
+/// (MED-114, David 2026-12-20: "French only for kids").
+fn skip_blocked_by_route(
+    source: &InstanceConfig,
+    targets: &[&InstanceConfig],
+    tags: &[String],
+    title: &str,
+) -> bool {
+    let Some(tag) = add_blocking_route(&source.library_routes, tags) else {
+        return false;
+    };
+    info!(
+        source = %source.name,
+        title,
+        tag,
+        "route has propagate_add=false — skipping cross-instance add"
+    );
+    for target in targets {
+        record_add_outcome(&source.name, &target.name, OUTCOME_SKIPPED_ROUTE);
+    }
+    true
+}
+
 // =====================================================================
 // Add propagation
 // =====================================================================
@@ -132,7 +158,9 @@ pub async fn propagate_add_movie<P: FfprobeProber>(
         })
         .collect();
 
-    if targets.is_empty() {
+    if targets.is_empty()
+        || skip_blocked_by_route(source_instance, &targets, &movie_ref.tags, &movie_ref.title)
+    {
         return Ok(());
     }
     let ArrClient::Radarr(source_radarr) = registry.client(&source_instance.name)? else {
@@ -473,7 +501,14 @@ pub async fn propagate_add_series<P: FfprobeProber>(
         })
         .collect();
 
-    if targets.is_empty() {
+    if targets.is_empty()
+        || skip_blocked_by_route(
+            source_instance,
+            &targets,
+            &series_ref.tags,
+            &series_ref.title,
+        )
+    {
         return Ok(());
     }
 

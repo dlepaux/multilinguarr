@@ -3144,6 +3144,7 @@ fn with_kids_routes(rig: &Rig, cfg: &mut Config) -> (PathBuf, PathBuf) {
         instance.library_routes = vec![LibraryRoute {
             tag: "kids".to_owned(),
             library_path: root.clone(),
+            propagate_add: true,
         }];
     }
     roots
@@ -3319,6 +3320,100 @@ async fn radarr_cross_add_carries_only_the_routed_tag() {
     handle_radarr_download(&primary, &event, &registry)
         .await
         .unwrap();
+}
+
+/// MED-114: the primary's kids route keeps its titles in French only.
+fn french_only_kids(cfg: &mut Config) {
+    cfg.instances[0].library_routes[0].propagate_add = false;
+}
+
+#[tokio::test]
+async fn radarr_kids_title_on_a_french_only_route_is_not_cross_added() {
+    let rig = Rig::new().await;
+    let folder = rig.primary_storage.join("Cars (2006)");
+    write_movie_file(&folder, "fr-video").await;
+    let mut cfg = rig.config_radarr();
+    let (kids_fr, _) = with_kids_routes(&rig, &mut cfg);
+    french_only_kids(&mut cfg);
+    let primary = cfg.instances[0].clone();
+    let file = folder.join("movie.mkv");
+    let event = tagged(
+        radarr_download_event(folder.to_str().unwrap(), file.to_str().unwrap()),
+        &["Kids"],
+    );
+    let registry = Rig::registry(cfg, fr_only_streams());
+
+    handle_radarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+
+    assert!(fs::try_exists(kids_fr.join("Cars (2006)/movie.mkv"))
+        .await
+        .unwrap());
+    assert!(rig.alt_server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn radarr_untagged_title_still_cross_adds_beside_a_french_only_route() {
+    let rig = Rig::new().await;
+    mount_radarr_source_movie(&rig.primary_server, "k1", 1).await;
+    let folder = rig.primary_storage.join("Heat (1995)");
+    write_movie_file(&folder, "fr-video").await;
+    mount_radarr_lookup_empty(&rig.alt_server, "k2").await;
+    mount_radarr_quality_and_root(&rig.alt_server).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v3/tag"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .mount(&rig.alt_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v3/movie"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": 999, "title": "Test Movie", "year": 2024, "tmdbId": 42,
+            "qualityProfileId": 7, "hasFile": false
+        })))
+        .expect(1)
+        .mount(&rig.alt_server)
+        .await;
+
+    let mut cfg = rig.config_radarr();
+    with_kids_routes(&rig, &mut cfg);
+    french_only_kids(&mut cfg);
+    let primary = cfg.instances[0].clone();
+    let file = folder.join("movie.mkv");
+    let event = radarr_download_event(folder.to_str().unwrap(), file.to_str().unwrap());
+    let registry = Rig::registry(cfg, fr_only_streams());
+
+    handle_radarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sonarr_kids_series_on_a_french_only_route_is_not_cross_added() {
+    let rig = Rig::new().await;
+    let series_dir = rig.primary_storage.join("Bluey (2018)");
+    write_episode_file(&series_dir, "fr-only").await;
+    let mut cfg = rig.config_sonarr();
+    let (kids_fr, _) = with_kids_routes(&rig, &mut cfg);
+    french_only_kids(&mut cfg);
+    let primary = cfg.instances[0].clone();
+    let episode_path = series_dir.join("Season 01/S01E01.mkv");
+    let mut event =
+        sonarr_download_event(series_dir.to_str().unwrap(), episode_path.to_str().unwrap());
+    event.series.as_mut().unwrap().tags = vec!["kids".to_owned()];
+    let registry = Rig::registry(cfg, fr_only_streams());
+
+    handle_sonarr_download(&primary, &event, &registry)
+        .await
+        .unwrap();
+
+    assert!(
+        fs::try_exists(kids_fr.join("Bluey (2018)/Season 01/S01E01.mkv"))
+            .await
+            .unwrap()
+    );
+    assert!(rig.alt_server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

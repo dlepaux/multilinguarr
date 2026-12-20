@@ -164,8 +164,8 @@ pub async fn instances_schema() -> impl IntoResponse {
                 required: false,
                 default: Some(json!([])),
                 options: None,
-                example: Some(r#"[{"tag": "kids", "library_path": "/srv/media/library/kids/movies/fr"}]"#),
-                hint: Some("Titles with this arr tag go to this library instead; the first matching tag wins"),
+                example: Some(r#"[{"tag": "kids", "library_path": "/srv/media/library/kids/movies/fr", "propagate_add": false}]"#),
+                hint: Some("Titles with this arr tag go to this library instead; the first matching tag wins. propagate_add (default true) false keeps them out of the other-language instances"),
             },
             Field {
                 name: "link_strategy",

@@ -37,6 +37,10 @@ pub struct InstanceDto {
 pub struct LibraryRouteDto {
     pub tag: String,
     pub library_path: String,
+    /// When `false`, titles with this tag are never cross-added to the
+    /// other-language instances. Defaults to `true`.
+    #[serde(default = "default_true")]
+    pub propagate_add: bool,
 }
 
 /// Checks the routes against each other and the instance's own paths, and
@@ -97,6 +101,7 @@ fn validate_routes(
         valid.push(LibraryRoute {
             tag,
             library_path: path,
+            propagate_add: route.propagate_add,
         });
     }
     Ok(valid)
@@ -169,6 +174,7 @@ impl From<InstanceConfig> for InstanceDto {
                 .map(|r| LibraryRouteDto {
                     tag: r.tag,
                     library_path: r.library_path.to_string_lossy().into_owned(),
+                    propagate_add: r.propagate_add,
                 })
                 .collect(),
             link_strategy: match inst.link_strategy {

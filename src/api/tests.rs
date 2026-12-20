@@ -636,8 +636,40 @@ async fn instance_library_routes_round_trip_with_the_tag_lowercased() {
     let body = response_json(resp).await;
     assert_eq!(
         body["library_routes"],
-        json!([{ "tag": "kids", "library_path": "/srv/media/library/kids/movies/fr" }])
+        json!([{
+            "tag": "kids",
+            "library_path": "/srv/media/library/kids/movies/fr",
+            "propagate_add": true
+        }])
     );
+}
+
+#[tokio::test]
+async fn instance_library_route_keeps_propagate_add_false() {
+    let (app, _) = setup().await;
+    seed_language(&app).await;
+    let routes = json!([{
+        "tag": "kids",
+        "library_path": "/srv/media/library/kids/movies/fr",
+        "propagate_add": false
+    }]);
+    let resp = app
+        .clone()
+        .oneshot(authed_json(
+            Method::POST,
+            "/api/v1/instances",
+            instance_with_routes(&routes),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = app
+        .clone()
+        .oneshot(authed_request(Method::GET, "/api/v1/instances/radarr-fr"))
+        .await
+        .unwrap();
+    assert_eq!(response_json(resp).await["library_routes"], routes);
 }
 
 #[tokio::test]

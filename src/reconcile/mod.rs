@@ -1509,6 +1509,7 @@ mod tests {
         inst.library_routes = vec![crate::config::LibraryRoute {
             tag: "kids".to_owned(),
             library_path: kids.clone(),
+            propagate_add: true,
         }];
         let mgr = LinkManager::from_instance(&inst);
         let detector = LanguageDetector::new(en_fr_config(), StubFfprobe(fr_only_streams()));
