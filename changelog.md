@@ -1,3 +1,10 @@
+# [1.6.0](https://github.com/dlepaux/multilinguarr/compare/v1.5.0...v1.6.0) (2026-12-20)
+
+
+### Features
+
+* **routes:** a library route can keep its titles out of the other-language instances (MED-114) ([173e7db](https://github.com/dlepaux/multilinguarr/commit/173e7db1b61360d8931eff0f3a0d6f90173d1786))
+
 # [1.5.0](https://github.com/dlepaux/multilinguarr/compare/v1.4.4...v1.5.0) (2026-12-19)
 
 
