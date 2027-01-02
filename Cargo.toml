@@ -32,7 +32,7 @@ e2e = []
 axum = { version = "0.8", features = ["json"] }
 
 chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
-metrics = "0.24"
+metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 serde = { version = "1", features = ["derive"] }
